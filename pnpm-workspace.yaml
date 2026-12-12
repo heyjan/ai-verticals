@@ -15,7 +15,7 @@ allowBuilds:
 overrides:
   '@nuxt/devtools': 3.4.4
   '@nuxt/devtools-kit': 3.4.4
-  '@nuxt/icon': 2.5.1
+  '@nuxt/icon': 2.6.5
   '@nuxt/ui': 4.13.2
   # drizzle-kit (even 0.31.11) still loads TS via the deprecated @esbuild-kit chain, which
   # pins esbuild 0.18 (GHSA dev-server CORS); align it with drizzle-kit's own esbuild.
