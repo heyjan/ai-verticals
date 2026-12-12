@@ -36,7 +36,7 @@ from .dedup.text import normalize_company
 # value" rule. title/company/city/url/category are intentionally left as the
 # existing row's canonical values and not overwritten.
 ENRICH_FIELDS = (
-    "source", "description", "salary", "job_level", "posted_ago",
+    "source", "description", "salary", "salary_info", "job_level", "posted_ago",
     "date_posted", "contract_type", "sector", "location",
 )
 

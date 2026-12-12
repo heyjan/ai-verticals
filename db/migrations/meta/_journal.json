@@ -50,6 +50,13 @@
       "when": 1783987200000,
       "tag": "0006_add_cv_editor",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1784246400000,
+      "tag": "0009_add_job_salaries",
+      "breakpoints": true
     }
   ]
 }

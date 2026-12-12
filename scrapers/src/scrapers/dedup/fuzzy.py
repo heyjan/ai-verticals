@@ -79,7 +79,7 @@ def merge_duplicate(existing: dict, new: dict) -> dict:
     sources = set(existing["source"].split("+")) | set(new["source"].split("+"))
     merged["source"] = "+".join(sorted(sources))
 
-    for field in ("description", "salary", "job_level", "posted_ago",
+    for field in ("description", "job_level", "posted_ago",
                   "date_posted", "contract_type", "sector", "location"):
         old_val = existing.get(field, "")
         new_val = new.get(field, "")
@@ -87,8 +87,32 @@ def merge_duplicate(existing: dict, new: dict) -> dict:
             merged[field] = new_val
         elif old_val and new_val and len(new_val) > len(old_val):
             merged[field] = new_val
+
+    # salary + salary_info travel as one unit: the string alone can't say
+    # whether it is the employer's figure or a portal estimate.
+    if _salary_rank(new) > _salary_rank(existing):
+        merged["salary"] = new.get("salary", "")
+        merged["salary_info"] = new.get("salary_info")
+    elif (_salary_rank(new) == _salary_rank(existing)
+          and len(new.get("salary") or "") > len(existing.get("salary") or "")):
+        merged["salary"] = new.get("salary", "")
+        merged["salary_info"] = new.get("salary_info")
     return merged
 
+
+# Which salary to keep when two records of one posting disagree. The
+# employer's own range beats a portal estimate, and either beats a salary of
+# unknown provenance. 'legacy' (pre-provenance DB rows), 'unknown' (LinkedIn
+# card) and an unlabelled salary rank equal and fall back to the longer
+# string, so a fresh employer/estimate label always pins a legacy row down.
+_SALARY_KIND_RANK = {"employer": 3, "estimate": 2, "unknown": 1, "legacy": 1}
+
+
+def _salary_rank(job: dict) -> int:
+    if not job.get("salary") and not job.get("salary_info"):
+        return 0
+    info = job.get("salary_info") or {}
+    return _SALARY_KIND_RANK.get(info.get("kind", ""), 1)
 
 def canonicalize_company_names(jobs: list[dict]) -> tuple[list[dict], dict[str, str]]:
     """Collapse prefix-variant company names to a single brand form.

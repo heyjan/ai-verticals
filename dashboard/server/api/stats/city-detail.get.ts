@@ -4,10 +4,11 @@
  * Returns salary statistics for a given city.
  */
 
-import { jobs } from '@ai-job-classifier/db'
-import { and, eq, ilike, like, sql } from 'drizzle-orm'
+import { jobSalaries, jobs } from '@ai-job-classifier/db'
+import { and, eq, isNotNull, sql } from 'drizzle-orm'
 
 import { db } from '../../utils/db'
+import { isShownSalary } from '../../utils/salary'
 
 export default defineEventHandler(async (event) => {
   const query = getQuery(event)
@@ -16,19 +17,23 @@ export default defineEventHandler(async (event) => {
 
   const rows = await db
     .select({
-      salary: jobs.salary,
+      minAmount: jobSalaries.minAmount,
+      maxAmount: jobSalaries.maxAmount,
+      period: jobSalaries.period,
       title: jobs.title,
       company: jobs.company,
       url: jobs.url,
       category: jobs.category,
     })
     .from(jobs)
+    .innerJoin(jobSalaries, eq(jobSalaries.jobId, jobs.id))
     .where(
       and(
         eq(jobs.active, true),
         sql`lower(${jobs.city}) = lower(${city})`,
-        sql`${jobs.salary} <> ''`,
-        like(jobs.salary, '%EUR%'),
+        isShownSalary,
+        eq(jobSalaries.currency, 'EUR'),
+        isNotNull(jobSalaries.minAmount),
       ),
     )
 
@@ -47,13 +52,10 @@ export default defineEventHandler(async (event) => {
   for (const row of rows) {
     try {
       if (internPattern.test(row.title || '')) continue
-      const raw = row.salary
-      const isHourly = raw.includes('(hourly)')
-      const isMonthly = raw.includes('(monthly)')
-      const nums = raw.split(' ')[0]
-      let [low, high] = nums.split('-').map(Number)
-      if (isHourly) continue
-      if (isMonthly) { low *= 12; high *= 12 }
+      if (row.period === 'hour') continue
+      const factor = row.period === 'month' ? 12 : 1
+      const low = row.minAmount! * factor
+      const high = (row.maxAmount ?? row.minAmount!) * factor
       if (low >= 30000 && high >= 30000) {
         parsed.push({
           low: Math.round(low),

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { eq, sql } from 'drizzle-orm'
 
 import { db, pg } from '../client.ts'
-import { jobs } from '../schema.ts'
+import { jobSalaries, jobs, SALARY_KINDS, type SalaryKind } from '../schema.ts'
 
 const JSON_PATH = process.env.IMPORT_FILE ?? '/app/data/processed/merged-latest.json'
 const BATCH = 500
@@ -17,6 +17,7 @@ interface RawJob {
   city?: string
   description?: string
   salary?: string
+  salary_info?: SalaryInfo | null
   job_level?: string
   posted_ago?: string
   date_posted?: string
@@ -24,6 +25,18 @@ interface RawJob {
   sector?: string
   url?: string
   category?: string
+}
+
+// Structured salary attached by the scrapers (see scrapers/merge.py). Only
+// Xing and Glassdoor say whether a figure is the employer's or an estimate.
+interface SalaryInfo {
+  kind?: string
+  origin?: string
+  min?: number | null
+  max?: number | null
+  median?: number | null
+  currency?: string | null
+  period?: string | null
 }
 
 // A directive (from scrapers.resolve_db) to fold a new posting into an
@@ -34,6 +47,7 @@ interface MergeDirective {
   source: string
   description?: string
   salary?: string
+  salary_info?: SalaryInfo | null
   job_level?: string
   posted_ago?: string
   date_posted?: string
@@ -69,6 +83,62 @@ function toPostedDate(raw: string | undefined): string | null {
   return m ? m[1] : null
 }
 
+const toAmount = (n: unknown): number | null =>
+  typeof n === 'number' && Number.isFinite(n) ? Math.round(n) : null
+
+// Build the job_salaries row for one job, or null when it has no salary.
+// A salary string without structured info (LinkedIn, or a pre-provenance raw
+// file) is recorded as 'unknown', which is not shown.
+function salaryRow(jobId: number, source: string, salary: string, info: SalaryInfo | null | undefined) {
+  if (!salary && !info) return null
+  // A merge where the existing DB row's legacy salary won: nothing new to record.
+  if (info?.kind === 'legacy') return null
+  const kind: SalaryKind = SALARY_KINDS.includes(info?.kind as SalaryKind) && info?.kind !== 'legacy'
+    ? (info!.kind as SalaryKind)
+    : 'unknown'
+  return {
+    jobId,
+    kind,
+    origin: info?.origin ?? source.split('+')[0],
+    minAmount: toAmount(info?.min),
+    maxAmount: toAmount(info?.max),
+    medianAmount: toAmount(info?.median),
+    currency: info?.currency || 'EUR',
+    period: info?.period || 'year',
+    raw: salary,
+  }
+}
+
+// Upsert salary rows. A fresh employer/estimate label always wins — that is
+// what pins a 'legacy' row down to its real kind. An 'unknown' only replaces
+// another 'unknown', so an unlabelled re-import never hides a legacy salary or
+// overwrites a known one.
+async function upsertSalaries(rows: NonNullable<ReturnType<typeof salaryRow>>[]): Promise<number> {
+  let n = 0
+  for (const batch of chunk(rows, BATCH)) {
+    const res = await db
+      .insert(jobSalaries)
+      .values(batch)
+      .onConflictDoUpdate({
+        target: jobSalaries.jobId,
+        set: {
+          kind: sql`excluded.kind`,
+          origin: sql`excluded.origin`,
+          minAmount: sql`excluded.min_amount`,
+          maxAmount: sql`excluded.max_amount`,
+          medianAmount: sql`excluded.median_amount`,
+          currency: sql`excluded.currency`,
+          period: sql`excluded.period`,
+          raw: sql`excluded.raw`,
+        },
+        setWhere: sql`excluded.kind IN ('employer', 'estimate') OR ${jobSalaries.kind} = 'unknown'`,
+      })
+      .returning({ jobId: jobSalaries.jobId })
+    n += res.length
+  }
+  return n
+}
+
 async function main(): Promise<void> {
   if (!existsSync(JSON_PATH)) {
     throw new Error(`[import] File not found: ${JSON_PATH}`)
@@ -100,6 +170,7 @@ async function main(): Promise<void> {
 
   let inserted = 0
   let updated = 0
+  const jobIdByKey = new Map<string, number>()
 
   for (const batch of chunk(rows, BATCH)) {
     const result = await db
@@ -135,6 +206,8 @@ async function main(): Promise<void> {
       })
       .returning({
         id: jobs.id,
+        source: jobs.source,
+        sourceId: jobs.sourceId,
         createdAt: jobs.createdAt,
         lastSeenAt: jobs.lastSeenAt,
       })
@@ -143,6 +216,7 @@ async function main(): Promise<void> {
     for (const r of result) {
       if (r.createdAt.getTime() === r.lastSeenAt.getTime()) inserted++
       else updated++
+      jobIdByKey.set(`${r.source}\u0000${r.sourceId}`, r.id)
     }
   }
 
@@ -171,7 +245,20 @@ async function main(): Promise<void> {
     folded++
   }
 
-  console.log(`[import] done. inserted=${inserted} updated=${updated} folded=${folded}`)
+  const salaryRows = [
+    ...rawNew
+      .filter((r) => r.source && r.source_id && r.title && r.company)
+      .map((r) => {
+        const id = jobIdByKey.get(`${r.source}\u0000${r.source_id}`)
+        return id === undefined ? null : salaryRow(id, r.source!, r.salary ?? '', r.salary_info)
+      }),
+    ...merges.map((m) => salaryRow(m.id, m.source, m.salary ?? '', m.salary_info || null)),
+  ].filter((r): r is NonNullable<typeof r> => r !== null)
+  // The same job can appear twice (a new row plus a merge into it); keep the last.
+  const salaryByJob = new Map(salaryRows.map((r) => [r.jobId, r]))
+  const salaries = await upsertSalaries([...salaryByJob.values()])
+
+  console.log(`[import] done. inserted=${inserted} updated=${updated} folded=${folded} salaries=${salaries}`)
 }
 
 main()

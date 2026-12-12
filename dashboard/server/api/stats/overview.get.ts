@@ -13,6 +13,7 @@ import { jobs } from '@ai-job-classifier/db'
 import { count, countDistinct, eq, max, sql } from 'drizzle-orm'
 
 import { db } from '../../utils/db'
+import { SHOWN_SALARY_KINDS_SQL } from '../../utils/salary'
 
 export default defineEventHandler(async () => {
   const [overview] = await db
@@ -21,7 +22,9 @@ export default defineEventHandler(async () => {
       totalCompanies: countDistinct(jobs.company),
       totalCities: countDistinct(jobs.city),
       totalCategories: countDistinct(jobs.category),
-      withSalary: sql<number>`count(*) FILTER (WHERE ${jobs.salary} <> '')`.mapWith(Number),
+      withSalary: sql<number>`count(*) FILTER (WHERE EXISTS (
+        SELECT 1 FROM job_salaries s WHERE s.job_id = ${jobs.id} AND s.kind IN (${SHOWN_SALARY_KINDS_SQL})
+      ))`.mapWith(Number),
       withDescription: sql<number>`count(*) FILTER (WHERE ${jobs.description} <> '')`.mapWith(Number),
       newToday: sql<number>`count(*) FILTER (WHERE ${jobs.firstSeenAt}::date = current_date)`.mapWith(Number),
       updatedToday: sql<number>`count(*) FILTER (WHERE ${jobs.lastSeenAt}::date = current_date AND ${jobs.firstSeenAt}::date <> current_date)`.mapWith(Number),
