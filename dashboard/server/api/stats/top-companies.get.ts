@@ -1,11 +1,16 @@
 /**
- * GET /api/stats/top-companies?filter=all|us
+ * GET /api/stats/top-companies?filter=all|us&includeAgencies=1
+ *
+ * Ranks by CANONICAL company (company_aliases) and, by default, counts only
+ * real employers (company_kinds) — recruiters, job boards and gig platforms
+ * are excluded because they inflate the list with other people's listings.
+ * Pass includeAgencies=1 to see them.
  */
 
-import { companyDescriptions, jobs } from '@ai-job-classifier/db'
-import { and, count, eq, sql } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
 
 import { db } from '../../utils/db'
+import { canonicalCompany, companyKind, employerFilter, jobsWithCompanyIdentity } from '../../utils/companies'
 
 const US_COMPANY_PREFIXES = [
   'accenture', 'adobe', 'agilent', 'amazon', 'amd ', 'anthropic', 'apple',
@@ -32,53 +37,50 @@ function isUsCompany(name: string): boolean {
   return US_COMPANY_PREFIXES.some(p => lower.startsWith(p))
 }
 
+interface Row {
+  company: string
+  count: number
+  kind: string
+  variants: number
+  categories: string[]
+  description: string | null
+}
+
 export default defineEventHandler(async (event) => {
   const query = getQuery(event)
   const filter = (query.filter as string) || 'all'
+  const includeAgencies = query.includeAgencies === '1' || query.includeAgencies === 'true'
 
-  const counts = await db
-    .select({ company: jobs.company, count: count() })
-    .from(jobs)
-    .where(eq(jobs.active, true))
-    .groupBy(jobs.company)
-    .orderBy(sql`count(*) DESC`)
+  // One pass: group on the canonical name, collect the distinct categories and
+  // the description in the same query. The previous version issued three
+  // queries and bound a 50-element text[] to correlate them.
+  const rows = await db.execute<Row>(sql`
+    SELECT ${canonicalCompany}                                        AS company,
+           count(*)::int                                              AS count,
+           count(DISTINCT j.company)::int                             AS variants,
+           ${companyKind}                                             AS kind,
+           COALESCE(array_agg(DISTINCT j.category) FILTER (WHERE j.category IS NOT NULL AND j.category <> ''), '{}') AS categories,
+           cd.description                                             AS description
+    FROM ${jobsWithCompanyIdentity}
+    LEFT JOIN company_descriptions cd ON cd.company = COALESCE(ca.canonical, j.company)
+    WHERE j.active AND j.company <> ''
+      ${employerFilter(includeAgencies)}
+    GROUP BY ${canonicalCompany}, ${companyKind}, cd.description
+    ORDER BY 2 DESC`)
+  // Deliberately unlimited: the US filter is applied in JS below, and 10 of the
+  // ~21 US-prefixed employers rank outside the top 400 overall. Capping here
+  // silently truncated filter=us. ~2.6k grouped rows is a cheap scan.
 
-  let companies = filter === 'us' ? counts.filter(c => isUsCompany(c.company)) : counts
-  companies = companies.slice(0, 50)
-  if (!companies.length) return []
+  const companies = (filter === 'us' ? rows.filter(r => isUsCompany(r.company)) : rows).slice(0, 50)
 
-  const names = companies.map(c => c.company)
-
-  // Bind the company-name list as a single Postgres text[] parameter via
-  // sql.join. Interpolating a JS array directly into the `sql` template
-  // expands it to a record `($1,$2,…)`, which Postgres rejects when cast
-  // to text[] with "cannot cast type record to text[]".
-  const namesArr = sql`ARRAY[${sql.join(names.map(n => sql`${n}`), sql`, `)}]::text[]`
-
-  const categoryRows = await db
-    .selectDistinct({ company: jobs.company, category: jobs.category })
-    .from(jobs)
-    .where(and(eq(jobs.active, true), sql`${jobs.company} = ANY(${namesArr})`))
-    .orderBy(jobs.category)
-
-  const categoriesByCompany = new Map<string, string[]>()
-  for (const r of categoryRows) {
-    const arr = categoriesByCompany.get(r.company) ?? []
-    arr.push(r.category)
-    categoriesByCompany.set(r.company, arr)
-  }
-
-  const descRows = await db
-    .select({ company: companyDescriptions.company, description: companyDescriptions.description })
-    .from(companyDescriptions)
-    .where(sql`${companyDescriptions.company} = ANY(${namesArr})`)
-
-  const descByCompany = new Map(descRows.map(r => [r.company, r.description]))
-
-  return companies.map(({ company, count }) => ({
-    company,
-    count,
-    categories: categoriesByCompany.get(company) ?? [],
-    description: descByCompany.get(company) ?? null,
+  return companies.map(r => ({
+    company: r.company,
+    count: Number(r.count),
+    // Surfaced so the UI can badge a grouped employer or, with
+    // includeAgencies=1, mark who is an agency rather than an employer.
+    kind: r.kind,
+    variants: Number(r.variants),
+    categories: r.categories ?? [],
+    description: r.description ?? null,
   }))
 })

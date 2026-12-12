@@ -84,10 +84,17 @@ export default defineEventHandler(async () => {
       -- Companies & cities: total distinct + how many were first discovered
       -- in the last 3 days (HAVING min(first_seen_at) inside the window).
       -- These are net-new entities entering the dataset, not job counts.
-      (SELECT count(DISTINCT company) FROM jobs WHERE active AND company <> '')::int AS total_companies,
+      -- Canonical companies: a new scraped spelling of an employer we already
+      -- track is not a new company, so both figures group via company_aliases.
+      (SELECT count(DISTINCT COALESCE(
+         (SELECT ca.canonical FROM company_aliases ca WHERE ca.variant = j.company), j.company))
+       FROM jobs j WHERE j.active AND j.company <> '')::int                    AS total_companies,
       (SELECT count(*) FROM (
-         SELECT company FROM jobs WHERE active AND company <> ''
-         GROUP BY company HAVING min(first_seen_at)::date > current_date - 3
+         SELECT COALESCE(
+           (SELECT ca.canonical FROM company_aliases ca WHERE ca.variant = j.company), j.company) AS company,
+           min(j.first_seen_at) AS seen
+         FROM jobs j WHERE j.active AND j.company <> ''
+         GROUP BY 1 HAVING min(j.first_seen_at)::date > current_date - 3
        ) c)::int                                                               AS new_companies3,
       (SELECT count(DISTINCT city) FROM jobs WHERE active AND city <> '')::int AS total_cities,
       (SELECT count(*) FROM (
