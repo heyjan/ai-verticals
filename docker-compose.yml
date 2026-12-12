@@ -50,6 +50,7 @@ services:
     environment:
       CHAT_DATABASE_URL: postgres://chat_ro:${CHAT_RO_PASSWORD}@postgres:5432/${POSTGRES_DB:-jobs}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4-flash}
     depends_on:
       postgres:
         condition: service_healthy

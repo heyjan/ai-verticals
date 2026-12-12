@@ -18,7 +18,11 @@ export default defineEventHandler(async (event) => {
     .select({
       salary: jobs.salary,
       title: jobs.title,
-      company: jobs.company,
+      // Show the employer under its canonical name so the same firm is not
+      // listed twice in one city under two scraped spellings.
+      company: sql<string>`COALESCE(
+        (SELECT ca.canonical FROM company_aliases ca WHERE ca.variant = ${jobs.company}), ${jobs.company}
+      )`,
       url: jobs.url,
       category: jobs.category,
     })

@@ -7,27 +7,19 @@
  * subcategory pass in classify-jobs.ts (which skips category='Other')
  * actually sees the new jobs.
  *
- * Set REJECT_THRESHOLD=0 (or any false-y) to disable deletions and only
- * write categories.
+ * Listings judged non-AI are deactivated (active=false), not deleted — set
+ * CATEGORIZE_REJECT=0 to skip that and only write categories.
  */
 
 import { config } from 'dotenv'
 import { db, jobs, pg } from '@ai-job-classifier/db'
 import { eq, inArray, sql } from 'drizzle-orm'
-import OpenAI from 'openai'
+
+import { MODEL, REQUEST_EXTRAS, assertModelAvailable, createClient, descWindow, isDeterministic } from './deepseek.ts'
 
 config({ path: '.env' })
 
-const apiKey = process.env.DEEPSEEK_API_KEY
-if (!apiKey) {
-  console.error('[categorize] Missing DEEPSEEK_API_KEY in .env')
-  process.exit(1)
-}
-
-const client = new OpenAI({
-  baseURL: 'https://api.deepseek.com',
-  apiKey,
-})
+const client = createClient('categorize')
 
 export const CATEGORIES = [
   'Training/Annotation',
@@ -49,10 +41,15 @@ export const CATEGORIES = [
 const CATEGORY_SET = new Set<string>(CATEGORIES)
 
 const BATCH_SIZE = Number(process.env.CATEGORIZE_BATCH_SIZE ?? 20)
-const DESC_CHAR_LIMIT = 600
+// Skip the "About us" intro, then take the body. See descWindow() — a
+// head-anchored 600-char slice showed the model marketing copy instead of the
+// role, which is what drove the wrongful non-AI rejections.
+const DESC_SKIP = Number(process.env.CATEGORIZE_DESC_SKIP ?? 500)
+const DESC_CHAR_LIMIT = Number(process.env.CATEGORIZE_DESC_LIMIT ?? 1000)
 const MAX_BATCH_RETRIES = 2
-// If false, we keep all rows and only update category. If true, rows judged
-// is_ai_relevant=false are deleted from the jobs table.
+// If false, we keep every row active and only update category. If true, rows
+// judged is_ai_relevant=false are deactivated (active=false) and so drop out
+// of the backlog query above. Reversible with a single UPDATE.
 const ENABLE_REJECT = (process.env.CATEGORIZE_REJECT ?? '1') !== '0'
 
 interface JobRow {
@@ -106,7 +103,7 @@ const SYSTEM_PROMPT =
 async function categorizeBatch(batch: JobRow[]): Promise<Label[]> {
   const jobsText = batch
     .map((j) => {
-      const desc = (j.description || '').slice(0, DESC_CHAR_LIMIT).replace(/\s+/g, ' ').trim()
+      const desc = descWindow(j.description, DESC_SKIP, DESC_CHAR_LIMIT).replace(/\s+/g, ' ').trim()
       return `[job_id=${j.id}] ${j.title} @ ${j.company}\n${desc}`
     })
     .join('\n\n')
@@ -114,35 +111,46 @@ async function categorizeBatch(batch: JobRow[]): Promise<Label[]> {
   let attempt = 0
   while (true) {
     attempt++
-    const res = await client.chat.completions.create({
-      model: 'deepseek-chat',
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: `Jobs:\n${jobsText}` },
-      ],
-      temperature: 0.1,
-      max_tokens: 3000,
-    })
-
-    const content = res.choices[0]?.message?.content ?? '{}'
     try {
+      const res = await client.chat.completions.create({
+        model: MODEL,
+        ...REQUEST_EXTRAS,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user', content: `Jobs:\n${jobsText}` },
+        ],
+        temperature: 0.1,
+        max_tokens: 3000,
+      })
+
+      const content = res.choices[0]?.message?.content ?? '{}'
       const parsed = JSON.parse(content) as BatchResponse
       if (!Array.isArray(parsed.labels)) throw new Error('labels missing')
       return parsed.labels
     } catch (err) {
-      if (attempt > MAX_BATCH_RETRIES) {
-        console.error(`[categorize] Giving up on batch after ${attempt} attempts:`, err)
+      // The request itself must be inside the try: a rejected *request* used to
+      // escape this loop and kill the process, so one unusable listing cost the
+      // whole backlog. A 4xx other than rate-limiting is deterministic, so
+      // retrying it just burns calls — skip the batch and keep going. Skipped
+      // jobs stay 'Other' and are picked up by the next run.
+      if (isDeterministic(err) || attempt > MAX_BATCH_RETRIES) {
+        const ids = batch.map((j) => j.id).join(', ')
+        console.error(`[categorize] Skipping batch after ${attempt} attempt(s) — job ids [${ids}]:`, err)
         return []
       }
-      console.warn(`[categorize] Malformed response (attempt ${attempt}); retrying...`)
+      console.warn(`[categorize] Batch failed (attempt ${attempt}); retrying...`)
     }
   }
 }
 
 async function main(): Promise<void> {
+  await assertModelAvailable(client, 'categorize')
+
   const rows = (await db.execute(
-    sql`SELECT id, title, description, company FROM jobs WHERE category = 'Other' ORDER BY id`,
+    // `active` matters now that rejection deactivates instead of deleting:
+    // without it, every rejected row would be re-judged on every future run.
+    sql`SELECT id, title, description, company FROM jobs WHERE category = 'Other' AND active ORDER BY id`,
   )) as unknown as JobRow[]
 
   if (!rows.length) {
@@ -156,8 +164,9 @@ async function main(): Promise<void> {
   let totalRejected = 0
   let totalSkipped = 0
   const categoryCounts = new Map<string, number>()
-  // Rejected rows get deleted; keep title/company so we can log a sample for
-  // spot-checking the non-AI filter after the fact.
+  // Keep title/company so we can log a sample for spot-checking the non-AI
+  // filter after the fact. (Deactivated rows are still queryable in the DB —
+  // this log is a convenience, no longer the only record.)
   const rejectedRows: JobRow[] = []
 
   for (let i = 0; i < batches.length; i++) {
@@ -194,7 +203,12 @@ async function main(): Promise<void> {
         categoryCounts.set(cat, (categoryCounts.get(cat) ?? 0) + ids.length)
       }
       if (toReject.length) {
-        await tx.delete(jobs).where(inArray(jobs.id, toReject))
+        // Soft delete, matching prune-jobs.ts. This used to be a hard DELETE —
+        // the only destructive removal path in the pipeline, cascading to
+        // job_subcategories/job_tools — which made 5,448 rejections impossible
+        // to audit after the fact. Rows now stay for review; the selection
+        // query below filters on `active`, so they leave the backlog.
+        await tx.update(jobs).set({ active: false, updatedAt: new Date() }).where(inArray(jobs.id, toReject))
         totalRejected += toReject.length
       }
     })
@@ -205,7 +219,7 @@ async function main(): Promise<void> {
   console.log('\n' + '='.repeat(60))
   console.log(`  Total processed:    ${rows.length}`)
   console.log(`  Categorized:        ${totalCategorized}`)
-  console.log(`  Rejected (not AI):  ${totalRejected}`)
+  console.log(`  Deactivated (not AI): ${totalRejected}  (active=false, recoverable)`)
   console.log(`  Skipped (no label): ${totalSkipped}`)
   console.log('='.repeat(60))
   console.log('\nCategory assignments:')
