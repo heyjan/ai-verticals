@@ -23,6 +23,9 @@ interface RecentJob {
   city: string
   category: string
   salary: string
+  salary_min: number | null
+  salary_max: number | null
+  salary_period: string | null
   url: string
   source: string
   posted_date: string
@@ -162,12 +165,17 @@ function ageLabel(days: number): string {
   if (days === 1) return 'yesterday'
   return `${days}d ago`
 }
-function salaryLabel(raw: string): string | null {
-  if (!raw) return null
-  const m = raw.match(/^(\d{4,6})-(\d{4,6})/)
-  if (!m) return null
-  const k = (n: number) => `${Math.round(n / 1000)}k`
-  return `${k(Number(m[1]))}–${k(Number(m[2]))}`
+// Annual range in k€ from the structured salary (only shown kinds reach the
+// client). Hourly figures are skipped — a "0k–0k" tag says nothing.
+function salaryLabel(job: Pick<RecentJob, 'salary_min' | 'salary_max' | 'salary_period'>): string | null {
+  if (job.salary_min == null || job.salary_period === 'hour') return null
+  const factor = job.salary_period === 'month' ? 12 : 1
+  const k = (n: number) => `${Math.round((n * factor) / 1000)}k`
+  const max = job.salary_max ?? job.salary_min
+  // Legacy rows were all stored as 'year'; a sub-1k "annual" figure is
+  // really hourly/monthly pay and would render as a meaningless "0k".
+  if (max * factor < 1000) return null
+  return max === job.salary_min ? k(max) : `${k(job.salary_min)}–${k(max)}`
 }
 </script>
 
@@ -371,7 +379,7 @@ function salaryLabel(raw: string): string | null {
             <div class="feed-tags">
               <span v-if="job.city" class="feed-tag">{{ job.city }}</span>
               <span v-if="job.category && job.category !== 'Other'" class="feed-tag">{{ job.category }}</span>
-              <span v-if="salaryLabel(job.salary)" class="feed-tag feed-tag--salary">{{ salaryLabel(job.salary) }}</span>
+              <span v-if="salaryLabel(job)" class="feed-tag feed-tag--salary">{{ salaryLabel(job) }}</span>
             </div>
           </template>
 

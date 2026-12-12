@@ -11,6 +11,7 @@
 import { sql } from 'drizzle-orm'
 
 import { db } from '../../utils/db'
+import { SHOWN_SALARY_KINDS_SQL } from '../../utils/salary'
 
 interface RecentRow {
   id: number
@@ -19,6 +20,9 @@ interface RecentRow {
   city: string
   category: string
   salary: string
+  salary_min: number | null
+  salary_max: number | null
+  salary_period: string | null
   url: string
   source: string
   posted_date: string
@@ -28,21 +32,26 @@ interface RecentRow {
 export default defineEventHandler(async () => {
   const rows = (await db.execute(sql`
     SELECT
-      id,
+      j.id,
       title,
       company,
       city,
       category,
-      salary,
+      -- Only employer-stated (or legacy) salaries are shown; estimates read as ''.
+      COALESCE(s.raw, '')               AS salary,
+      s.min_amount                       AS salary_min,
+      s.max_amount                       AS salary_max,
+      s.period                           AS salary_period,
       url,
       split_part(source, '+', 1)        AS source,
       to_char(posted_date, 'YYYY-MM-DD') AS posted_date,
       (current_date - posted_date)::int  AS age_days
-    FROM jobs
+    FROM jobs j
+    LEFT JOIN job_salaries s ON s.job_id = j.id AND s.kind IN (${SHOWN_SALARY_KINDS_SQL})
     WHERE active
       AND posted_date IS NOT NULL
       AND posted_date > current_date - 3
-    ORDER BY posted_date DESC, id DESC
+    ORDER BY posted_date DESC, j.id DESC
     LIMIT 400
   `)) as unknown as RecentRow[]
 

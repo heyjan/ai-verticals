@@ -114,6 +114,47 @@ export const jobTools = pgTable(
   ],
 )
 
+// One pinned-down salary per job. `jobs.salary` is the raw scraped string and
+// cannot tell an employer's published range apart from a portal's guess
+// (Xing and Glassdoor both fill the same slot with their own estimates), so
+// display reads this table instead.
+//
+// kind:
+//   employer — stated by the employer (Xing SalaryRange, Glassdoor
+//              EMPLOYER_PROVIDED). Shown.
+//   estimate — the portal's own estimate (Xing SalaryEstimate, Glassdoor
+//              without salarySource). Kept for analysis, never shown.
+//   unknown  — the source gives no provenance (LinkedIn card). Not shown.
+//   legacy   — imported before provenance was recorded (migration 0009).
+//              Shown, until a fresh scrape of the job pins its real kind.
+// See SHOWN_SALARY_KINDS.
+//
+// origin: which source supplied the figure ('xing' | 'glassdoor' |
+// 'linkedin' | 'legacy'). Amounts are whole currency units per `period`.
+export const SALARY_KINDS = ['employer', 'estimate', 'unknown', 'legacy'] as const
+export type SalaryKind = (typeof SALARY_KINDS)[number]
+export const SHOWN_SALARY_KINDS: readonly SalaryKind[] = ['employer', 'legacy']
+
+export const jobSalaries = pgTable(
+  'job_salaries',
+  {
+    jobId: integer('job_id')
+      .primaryKey()
+      .references(() => jobs.id, { onDelete: 'cascade' }),
+    kind: text('kind').$type<SalaryKind>().notNull(),
+    origin: text('origin').notNull(),
+    minAmount: integer('min_amount'),
+    maxAmount: integer('max_amount'),
+    medianAmount: integer('median_amount'),
+    currency: text('currency').notNull().default('EUR'),
+    period: text('period').notNull().default('year'),
+    raw: text('raw').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('job_salaries_kind_idx').on(t.kind)],
+)
+
 export const companyDescriptions = pgTable('company_descriptions', {
   id: serial('id').primaryKey(),
   company: text('company').notNull().unique(),

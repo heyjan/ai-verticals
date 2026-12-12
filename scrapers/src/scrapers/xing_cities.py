@@ -73,6 +73,66 @@ def _get_with_backoff(
 
 JOB_ID_RE = re.compile(r"-(\d+)$")
 
+# The search page embeds its Apollo cache as `window.crate={...}`. Every result
+# is a `"VisibleJob:<id>.<hash>":{...}` entry whose `salary` field says where
+# the figure comes from — the rendered card shows both kinds identically:
+#   {"__typename":"SalaryRange","currency":"EUR","minimum":..,"maximum":..}
+#       → stated by the employer ("Arbeitgeberangabe")
+#   {"__typename":"SalaryEstimate",...,"median":..}
+#       → Xing's own estimate
+# The blob is not strict JSON (JS literals elsewhere break json.loads), so we
+# split on the entry keys and decode only the flat salary object.
+_VISIBLE_JOB_SPLIT_RE = re.compile(r'"VisibleJob:(\d+)\.[0-9a-f]+":\{')
+_SALARY_OBJ_RE = re.compile(r'"salary":(\{[^{}]*\}|null)')
+_XING_SALARY_KINDS = {"SalaryRange": "employer", "SalaryEstimate": "estimate"}
+
+
+def parse_salary_infos(page_html: str) -> dict[str, dict]:
+    """Map job_id -> structured salary for every job on a search page.
+
+    Jobs without a salary are absent from the result. An unrecognised
+    typename is recorded as kind 'unknown' (not shown) rather than guessed.
+    """
+    out: dict[str, dict] = {}
+    parts = _VISIBLE_JOB_SPLIT_RE.split(page_html)
+    for job_id, body in zip(parts[1::2], parts[2::2]):
+        m = _SALARY_OBJ_RE.search(body)
+        if not m or m.group(1) == "null":
+            continue
+        try:
+            obj = json.loads(m.group(1))
+        except ValueError:
+            continue
+        typename = obj.get("__typename", "")
+        kind = _XING_SALARY_KINDS.get(typename, "unknown")
+        if kind == "unknown":
+            print(f"      unrecognised Xing salary type {typename!r} on job {job_id}", flush=True)
+        out[job_id] = {
+            "kind": kind,
+            "origin": "xing",
+            "min": obj.get("minimum"),
+            "max": obj.get("maximum"),
+            "median": obj.get("median"),
+            "currency": obj.get("currency") or "EUR",
+            "period": _infer_period(obj.get("maximum") or obj.get("minimum")),
+        }
+    return out
+
+
+def _infer_period(amount) -> str:
+    """Xing's salary object carries no period; infer it from magnitude.
+
+    Working-student and mini-job ads state hourly pay (e.g. 18–21), a few
+    state monthly pay; everything else is an annual gross range.
+    """
+    if not isinstance(amount, (int, float)):
+        return "year"
+    if amount < 200:
+        return "hour"
+    if amount < 15000:
+        return "month"
+    return "year"
+
 
 def parse_card(article) -> dict | None:
     link = article.find("a", href=True)
@@ -205,10 +265,14 @@ def search_page(
         return []
     soup = BeautifulSoup(resp.text, "lxml")
     articles = soup.find_all("article", attrs={"data-testid": "job-search-result"})
+    salary_infos = parse_salary_infos(resp.text)
     jobs = []
     for art in articles:
         parsed = parse_card(art)
         if parsed:
+            info = salary_infos.get(parsed["job_id"])
+            if info:
+                parsed["salary_info"] = info
             jobs.append(parsed)
     return jobs
 

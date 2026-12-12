@@ -22,6 +22,13 @@ from .dedup import (
 )
 
 
+def _parse_amount(raw) -> int | None:
+    try:
+        return round(float(raw))
+    except (TypeError, ValueError):
+        return None
+
+
 def parse_linkedin(job: dict) -> dict:
     """Parse LinkedIn job — supports both our scraper and third-party formats."""
     # Our scraper uses "job_id", third-party uses "id"
@@ -36,6 +43,9 @@ def parse_linkedin(job: dict) -> dict:
         "city": extract_city(job.get("location") or ""),
         "description": (job.get("description") or "").strip(),
         "salary": salary,
+        # LinkedIn's guest card does not say whether a salary is employer-
+        # provided or LinkedIn's estimate, so it is recorded but not shown.
+        "salary_info": {"kind": "unknown", "origin": "linkedin"} if salary else None,
         "job_level": (job.get("seniority_level") or job.get("experienceLevel") or "").strip(),
         "posted_ago": (job.get("posted_ago") or job.get("publishedAt") or "").strip(),
         # Absolute posting date from the card's <time datetime="YYYY-MM-DD">.
@@ -57,8 +67,20 @@ def parse_glassdoor(job: dict) -> dict:
     currency = h.get("payCurrency", "")
     if pay:
         salary = f"{pay.get('p10', '')}-{pay.get('p90', '')} {currency} ({period.lower()})"
+        # salarySource is EMPLOYER_PROVIDED for a published range and absent
+        # when the figure is Glassdoor's own estimate.
+        salary_info = {
+            "kind": "employer" if h.get("salarySource") == "EMPLOYER_PROVIDED" else "estimate",
+            "origin": "glassdoor",
+            "min": _parse_amount(pay.get("p10")),
+            "max": _parse_amount(pay.get("p90")),
+            "median": _parse_amount(pay.get("p50")),
+            "currency": currency or "EUR",
+            "period": {"ANNUAL": "year", "MONTHLY": "month", "HOURLY": "hour"}.get(period.upper(), "year"),
+        }
     else:
         salary = ""
+        salary_info = None
 
     age = h.get("ageInDays")
     if age is not None:
@@ -75,6 +97,7 @@ def parse_glassdoor(job: dict) -> dict:
         "city": extract_city(h.get("locationName") or ""),
         "description": " ".join(j.get("descriptionFragmentsText") or []).strip(),
         "salary": salary,
+        "salary_info": salary_info,
         "job_level": "",
         "posted_ago": posted_ago,
         # Glassdoor exposes only a relative age (ageInDays), no absolute
@@ -97,6 +120,9 @@ def parse_xing(job: dict) -> dict:
         "city": extract_city(job.get("city") or job.get("location") or ""),
         "description": (job.get("description") or "").strip(),
         "salary": (job.get("salary") or "").strip(),
+        # Set by xing_cities from the page's Apollo cache (employer vs.
+        # Xing estimate). Absent in scrapes from before that existed.
+        "salary_info": job.get("salary_info"),
         "job_level": "",
         "posted_ago": (job.get("date_posted") or "").strip(),
         # Xing's JSON-LD datePosted is ISO 8601 — a real date, kept here

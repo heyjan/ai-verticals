@@ -176,7 +176,7 @@ import: ## Cross-DB dedup the merged batch against the DB, then upsert (folds re
 	@mkdir -p data/processed
 	@echo "[import] exporting existing DB jobs for cross-DB dedup..."
 	@$(DC) exec -T postgres psql -U $${POSTGRES_USER:-jobs} -d $${POSTGRES_DB:-jobs} -t -A \
-	        -c "SELECT COALESCE(json_agg(row_to_json(t)), '[]') FROM (SELECT id, source, source_id, title, company, city, location, description, salary, job_level, posted_ago, posted_date AS date_posted, contract_type, sector, url FROM jobs) t" \
+	        -c "SELECT COALESCE(json_agg(row_to_json(t)), '[]') FROM (SELECT j.id, j.source, j.source_id, j.title, j.company, j.city, j.location, j.description, j.salary, CASE WHEN s.job_id IS NULL THEN NULL ELSE json_build_object('kind', s.kind, 'origin', s.origin, 'min', s.min_amount, 'max', s.max_amount, 'median', s.median_amount, 'currency', s.currency, 'period', s.period) END AS salary_info, j.job_level, j.posted_ago, j.posted_date AS date_posted, j.contract_type, j.sector, j.url FROM jobs j LEFT JOIN job_salaries s ON s.job_id = j.id) t" \
 	        > data/processed/db_existing.json
 	@echo "[import] resolving new batch against existing rows..."
 	$(DOCKER) run --rm $(DATA_VOL) $(SCRAPERS_IMG) python -m scrapers.resolve_db \

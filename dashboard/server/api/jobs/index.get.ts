@@ -4,10 +4,11 @@
  * Paginated job listing with optional filters.
  */
 
-import { jobs } from '@ai-job-classifier/db'
-import { and, asc, count, eq, ilike, or, type SQL } from 'drizzle-orm'
+import { jobSalaries, jobs } from '@ai-job-classifier/db'
+import { and, asc, count, eq, ilike, or, sql, type SQL } from 'drizzle-orm'
 
 import { db } from '../../utils/db'
+import { isShownSalary } from '../../utils/salary'
 
 export default defineEventHandler(async (event) => {
   const query = getQuery(event)
@@ -46,7 +47,8 @@ export default defineEventHandler(async (event) => {
       company: jobs.company,
       location: jobs.location,
       city: jobs.city,
-      salary: jobs.salary,
+      // Only employer-stated (or legacy) salaries are shown; estimates read as ''.
+      salary: sql<string>`COALESCE(${jobSalaries.raw}, '')`,
       job_level: jobs.jobLevel,
       posted_ago: jobs.postedAgo,
       contract_type: jobs.contractType,
@@ -55,6 +57,7 @@ export default defineEventHandler(async (event) => {
       category: jobs.category,
     })
     .from(jobs)
+    .leftJoin(jobSalaries, and(eq(jobSalaries.jobId, jobs.id), isShownSalary))
     .where(where)
     .orderBy(asc(jobs.id))
     .limit(limit)
