@@ -23,23 +23,16 @@ import {
   tools,
 } from '@ai-job-classifier/db'
 import { asc, eq, ne } from 'drizzle-orm'
-import OpenAI from 'openai'
+
+import { MODEL, REQUEST_EXTRAS, assertModelAvailable, createClient, descWindow, isDeterministic } from './deepseek.ts'
 
 config({ path: '.env' })
 
-const apiKey = process.env.DEEPSEEK_API_KEY
-if (!apiKey) {
-  console.error('[classify] Missing DEEPSEEK_API_KEY in .env')
-  process.exit(1)
-}
-
-const client = new OpenAI({
-  baseURL: 'https://api.deepseek.com',
-  apiKey,
-})
+const client = createClient('classify')
 
 const BATCH_SIZE = Number(process.env.CLASSIFY_BATCH_SIZE ?? 20)
-const DESC_CHAR_LIMIT = 600
+const DESC_SKIP = 500
+const DESC_CHAR_LIMIT = 1000
 const MAX_BATCH_RETRIES = 2
 
 interface Candidate {
@@ -101,7 +94,7 @@ async function classifyBatch(
 
   const jobsText = batch
     .map((j) => {
-      const desc = (j.description || '').slice(0, DESC_CHAR_LIMIT).replace(/\s+/g, ' ').trim()
+      const desc = descWindow(j.description, DESC_SKIP, DESC_CHAR_LIMIT).replace(/\s+/g, ' ').trim()
       return `[job_id=${j.id}] (${j.category}) ${j.title}\n${desc}`
     })
     .join('\n\n')
@@ -123,33 +116,39 @@ async function classifyBatch(
   let attempt = 0
   while (true) {
     attempt++
-    const res = await client.chat.completions.create({
-      model: 'deepseek-chat',
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-      temperature: 0.1,
-      max_tokens: 2500,
-    })
-
-    const content = res.choices[0]?.message?.content ?? '{}'
     try {
+      const res = await client.chat.completions.create({
+        model: MODEL,
+        ...REQUEST_EXTRAS,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        temperature: 0.1,
+        max_tokens: 2500,
+      })
+
+      const content = res.choices[0]?.message?.content ?? '{}'
       const parsed = JSON.parse(content) as BatchResponse
       if (!Array.isArray(parsed.labels)) throw new Error('labels missing')
       return parsed.labels
     } catch (err) {
-      if (attempt > MAX_BATCH_RETRIES) {
-        console.error(`[classify] Giving up on batch after ${attempt} attempts:`, err)
+      // See categorize-jobs.ts: the request belongs inside the try, and a
+      // deterministic 4xx should skip the batch rather than exhaust retries.
+      if (isDeterministic(err) || attempt > MAX_BATCH_RETRIES) {
+        const ids = batch.map((j) => j.id).join(', ')
+        console.error(`[classify] Skipping batch after ${attempt} attempt(s) — job ids [${ids}]:`, err)
         return []
       }
-      console.warn(`[classify] Malformed response (attempt ${attempt}); retrying...`)
+      console.warn(`[classify] Batch failed (attempt ${attempt}); retrying...`)
     }
   }
 }
 
 async function main(): Promise<void> {
+  await assertModelAvailable(client, 'classify')
+
   const subRows = await db
     .select({
       id: subcategories.id,

@@ -14,7 +14,13 @@ from .sql_tool import AnalyticsDeps, run_sql
 REQUEST_LIMITS = UsageLimits(request_limit=8)
 
 
-def build_agent(model: str = "deepseek:deepseek-chat") -> Agent[AnalyticsDeps, str]:
+# DeepSeek retired the `deepseek-chat` alias with the V4 release (cutoff
+# 2026-07-24 15:59 UTC); it still soft-routes to v4-flash but 400s without
+# warning. Pinned explicitly, overridable via DEEPSEEK_MODEL.
+DEFAULT_MODEL = f"deepseek:{os.environ.get('DEEPSEEK_MODEL', 'deepseek-v4-flash')}"
+
+
+def build_agent(model: str = DEFAULT_MODEL) -> Agent[AnalyticsDeps, str]:
     return Agent(
         model,
         deps_type=AnalyticsDeps,
