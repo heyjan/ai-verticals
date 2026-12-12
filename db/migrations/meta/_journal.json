@@ -50,6 +50,20 @@
       "when": 1783987200000,
       "tag": "0006_add_cv_editor",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1784073600000,
+      "tag": "0007_add_company_aliases",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1784160000000,
+      "tag": "0008_add_company_kinds",
+      "breakpoints": true
     }
   ]
 }
