@@ -9,20 +9,12 @@
 import { config } from 'dotenv'
 import { db, jobs, pg } from '@ai-job-classifier/db'
 import { eq, sql } from 'drizzle-orm'
-import OpenAI from 'openai'
+
+import { MODEL, REQUEST_EXTRAS, createClient, descWindow, isDeterministic } from './deepseek.ts'
 
 config({ path: '.env' })
 
-const apiKey = process.env.DEEPSEEK_API_KEY
-if (!apiKey) {
-  console.error('Missing DEEPSEEK_API_KEY')
-  process.exit(1)
-}
-
-const client = new OpenAI({
-  baseURL: 'https://api.deepseek.com',
-  apiKey,
-})
+const client = createClient('sample')
 
 const CATEGORIES = [
   'Training/Annotation',
@@ -42,7 +34,8 @@ const CATEGORIES = [
 ] as const
 
 const BATCH_SIZE = 20
-const DESC_CHAR_LIMIT = 600
+const DESC_SKIP = 500
+const DESC_CHAR_LIMIT = 1000
 const SAMPLE_SIZE = 100
 
 interface JobRow {
@@ -68,7 +61,7 @@ function chunk<T>(arr: T[], size: number): T[][] {
 async function judgeBatch(batch: JobRow[]): Promise<Judgement[]> {
   const jobsText = batch
     .map((j) => {
-      const desc = (j.description || '').slice(0, DESC_CHAR_LIMIT).replace(/\s+/g, ' ').trim()
+      const desc = descWindow(j.description, DESC_SKIP, DESC_CHAR_LIMIT).replace(/\s+/g, ' ').trim()
       return `[job_id=${j.id}] ${j.title} @ ${j.company}\n${desc}`
     })
     .join('\n\n')
@@ -87,20 +80,35 @@ async function judgeBatch(batch: JobRow[]): Promise<Judgement[]> {
     '  3. reason: 6-12 word justification.\n\n' +
     'Return strict JSON: { "labels": [ { "job_id": number, "is_ai_relevant": boolean, "category": string, "reason": string } ] }'
 
-  const res = await client.chat.completions.create({
-    model: 'deepseek-chat',
-    response_format: { type: 'json_object' },
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: `Jobs:\n${jobsText}` },
-    ],
-    temperature: 0.1,
-    max_tokens: 3000,
-  })
+  // Same hardening as categorize-jobs.ts: the request goes inside the try, an
+  // empty 200 body is retried, and a deterministic 4xx skips the batch instead
+  // of killing the audit.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await client.chat.completions.create({
+        model: MODEL,
+        ...REQUEST_EXTRAS,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: `Jobs:\n${jobsText}` },
+        ],
+        temperature: 0.1,
+        max_tokens: 4000,
+      })
 
-  const content = res.choices[0]?.message?.content ?? '{}'
-  const parsed = JSON.parse(content) as { labels: Judgement[] }
-  return parsed.labels ?? []
+      const content = (res.choices[0]?.message?.content ?? '').trim()
+      if (!content) throw new Error(`empty content (finish_reason=${res.choices[0]?.finish_reason})`)
+      const parsed = JSON.parse(content) as { labels: Judgement[] }
+      return parsed.labels ?? []
+    } catch (err) {
+      if (isDeterministic(err) || attempt > 2) {
+        console.error(`[sample] skipping batch after ${attempt} attempt(s):`, err)
+        return []
+      }
+      console.warn(`[sample] batch failed (attempt ${attempt}); retrying...`)
+    }
+  }
 }
 
 async function main(): Promise<void> {

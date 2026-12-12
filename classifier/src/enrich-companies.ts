@@ -9,20 +9,12 @@
 import { config } from 'dotenv'
 import { companyDescriptions, db, jobs, pg } from '@ai-job-classifier/db'
 import { count, desc, sql } from 'drizzle-orm'
-import OpenAI from 'openai'
+
+import { MODEL, REQUEST_EXTRAS, assertModelAvailable, createClient } from './deepseek.ts'
 
 config({ path: '.env' })
 
-const apiKey = process.env.DEEPSEEK_API_KEY
-if (!apiKey) {
-  console.error('[enrich] Missing DEEPSEEK_API_KEY in .env')
-  process.exit(1)
-}
-
-const client = new OpenAI({
-  baseURL: 'https://api.deepseek.com',
-  apiKey,
-})
+const client = createClient('enrich')
 
 const US_COMPANY_PREFIXES = [
   'accenture', 'adobe', 'agilent', 'amazon', 'amd ', 'anthropic', 'apple',
@@ -51,7 +43,8 @@ function isUsCompany(name: string): boolean {
 
 async function getDescription(companyName: string): Promise<string> {
   const res = await client.chat.completions.create({
-    model: 'deepseek-chat',
+    model: MODEL,
+    ...REQUEST_EXTRAS,
     messages: [
       {
         role: 'system',
@@ -60,7 +53,12 @@ async function getDescription(companyName: string): Promise<string> {
       },
       { role: 'user', content: `Beschreibe das Unternehmen: ${companyName}` },
     ],
-    max_tokens: 200,
+    // 2-3 German sentences run ~120 tokens; the headroom is for the odd long
+    // company name. Note this budget is shared with reasoning on V4 models, so
+    // it only works because REQUEST_EXTRAS turns thinking off — with thinking
+    // on, 200 tokens were consumed entirely by reasoning and every company
+    // came back empty (and was silently skipped by the caller).
+    max_tokens: 400,
     temperature: 0.3,
   })
 
@@ -68,6 +66,8 @@ async function getDescription(companyName: string): Promise<string> {
 }
 
 async function main(): Promise<void> {
+  await assertModelAvailable(client, 'enrich')
+
   const allCompanies = await db
     .select({ company: jobs.company, count: count() })
     .from(jobs)
