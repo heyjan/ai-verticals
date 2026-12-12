@@ -8,21 +8,13 @@
 
 import { config } from 'dotenv'
 import { companyDescriptions, db, jobs, pg } from '@ai-job-classifier/db'
-import { count, desc, sql } from 'drizzle-orm'
-import OpenAI from 'openai'
+import { count, desc, eq, sql } from 'drizzle-orm'
+
+import { MODEL, REQUEST_EXTRAS, assertModelAvailable, createClient } from './deepseek.ts'
 
 config({ path: '.env' })
 
-const apiKey = process.env.DEEPSEEK_API_KEY
-if (!apiKey) {
-  console.error('[enrich] Missing DEEPSEEK_API_KEY in .env')
-  process.exit(1)
-}
-
-const client = new OpenAI({
-  baseURL: 'https://api.deepseek.com',
-  apiKey,
-})
+const client = createClient('enrich')
 
 const US_COMPANY_PREFIXES = [
   'accenture', 'adobe', 'agilent', 'amazon', 'amd ', 'anthropic', 'apple',
@@ -51,7 +43,8 @@ function isUsCompany(name: string): boolean {
 
 async function getDescription(companyName: string): Promise<string> {
   const res = await client.chat.completions.create({
-    model: 'deepseek-chat',
+    model: MODEL,
+    ...REQUEST_EXTRAS,
     messages: [
       {
         role: 'system',
@@ -60,7 +53,12 @@ async function getDescription(companyName: string): Promise<string> {
       },
       { role: 'user', content: `Beschreibe das Unternehmen: ${companyName}` },
     ],
-    max_tokens: 200,
+    // 2-3 German sentences run ~120 tokens; the headroom is for the odd long
+    // company name. Note this budget is shared with reasoning on V4 models, so
+    // it only works because REQUEST_EXTRAS turns thinking off — with thinking
+    // on, 200 tokens were consumed entirely by reasoning and every company
+    // came back empty (and was silently skipped by the caller).
+    max_tokens: 400,
     temperature: 0.3,
   })
 
@@ -68,11 +66,60 @@ async function getDescription(companyName: string): Promise<string> {
 }
 
 async function main(): Promise<void> {
-  const allCompanies = await db
-    .select({ company: jobs.company, count: count() })
-    .from(jobs)
-    .groupBy(jobs.company)
-    .orderBy(desc(count()))
+  await assertModelAvailable(client, 'enrich')
+
+  // Re-key any description stored against a name that is now a variant, so a
+  // grouping run does not strand descriptions under names we no longer rank by
+  // ("Accenture Dienstleistungen GmbH" -> "Accenture"). Where the canonical
+  // already has one, the variant row is redundant and goes.
+  // DISTINCT ON is load-bearing: several variants can map to one canonical
+  // ("Accenture DACH" and "Accenture Dienstleistungen GmbH" both -> "Accenture"),
+  // and company is UNIQUE, so promoting them all in one statement collides.
+  // Keep the longest description as the survivor; the rest are dropped below.
+  const rekeyed = await db.execute<{ n: number }>(sql`
+    WITH cand AS (
+      SELECT DISTINCT ON (a.canonical) d.id, a.canonical
+      FROM company_descriptions d
+      JOIN company_aliases a ON d.company = a.variant
+      WHERE NOT EXISTS (SELECT 1 FROM company_descriptions x WHERE x.company = a.canonical)
+      ORDER BY a.canonical, length(d.description) DESC, d.id
+    ), moved AS (
+      UPDATE company_descriptions d SET company = c.canonical, updated_at = now()
+      FROM cand c WHERE d.id = c.id RETURNING 1
+    ) SELECT count(*)::int AS n FROM moved`)
+  const dropped = await db.execute<{ n: number }>(sql`
+    WITH gone AS (
+      DELETE FROM company_descriptions d USING company_aliases a
+      WHERE d.company = a.variant RETURNING 1
+    ) SELECT count(*)::int AS n FROM gone`)
+  console.log(`[enrich] reconciled stored descriptions onto canonical names: ${rekeyed[0]?.n ?? 0} re-keyed, ${dropped[0]?.n ?? 0} redundant removed`)
+
+  // Rank by CANONICAL company so variants of one employer count together —
+  // Accenture was three separate rows (29 + 26 + 12) before grouping.
+  //
+  // Counts ACTIVE listings by default: 61% of rows are inactive (expired via
+  // prune, or judged non-AI), so counting everything ranks firms on dead
+  // history. Set RANK_ALL_TIME=1 to rank by total listings instead.
+  const rankAllTime = process.env.RANK_ALL_TIME === '1'
+  // Staffing agencies, job boards and gig platforms are not employers — a
+  // "top employers" list led by Instaffo and DataAnnotation answers the wrong
+  // question. See company_kinds; INCLUDE_NON_EMPLOYERS=1 keeps them in.
+  const includeAll = process.env.INCLUDE_NON_EMPLOYERS === '1'
+  const allCompanies = await db.execute<{ company: string; count: number }>(sql`
+    SELECT COALESCE(a.canonical, j.company) AS company,
+           count(*) FILTER (WHERE ${rankAllTime ? sql`true` : sql`j.active`})::int AS count
+    FROM jobs j
+    LEFT JOIN company_aliases a ON a.variant = j.company
+    LEFT JOIN company_kinds  k ON k.company  = COALESCE(a.canonical, j.company)
+    WHERE j.company <> ''
+      ${includeAll ? sql`` : sql`AND COALESCE(k.kind, 'employer') = 'employer'`}
+    GROUP BY 1
+    HAVING count(*) FILTER (WHERE ${rankAllTime ? sql`true` : sql`j.active`}) > 0
+    ORDER BY 2 DESC`)
+  console.log(
+    `[enrich] ranking by ${rankAllTime ? 'ALL-TIME' : 'ACTIVE'} listings across ${allCompanies.length} canonical companies` +
+      `${includeAll ? ' (incl. agencies/boards/platforms)' : ' (employers only)'}`,
+  )
 
   if (!allCompanies.length) {
     console.log('[enrich] No companies found in the database.')

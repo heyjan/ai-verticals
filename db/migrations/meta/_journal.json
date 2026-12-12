@@ -52,6 +52,20 @@
       "breakpoints": true
     },
     {
+      "idx": 7,
+      "version": "7",
+      "when": 1784073600000,
+      "tag": "0007_add_company_aliases",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1784160000000,
+      "tag": "0008_add_company_kinds",
+      "breakpoints": true
+    },
+    {
       "idx": 9,
       "version": "7",
       "when": 1784246400000,

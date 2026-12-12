@@ -51,7 +51,7 @@ ENV_FILE             := --env-file .env
         up down logs ps \
         scrape-linkedin scrape-linkedin-cities scrape-glassdoor scrape-glassdoor-cities \
         scrape-xing-cities linkedin-7days linkedin-24hours linkedin-daily xing-daily \
-        merge dedup-train dedup-dbtest clean import xing-prune linkedin-prune discover categorize classify enrich daily \
+        group-companies classify-company-kinds merge dedup-train dedup-dbtest clean import xing-prune linkedin-prune discover categorize classify enrich daily \
         daily-attach daily-status daily-kill \
         psql
 
@@ -228,6 +228,14 @@ categorize: ## Assign top-level category to jobs landing as 'Other' via DeepSeek
 classify: ## Classify all jobs into sub-segments + tools (DeepSeek batch). `BG=1` to detach.
 	$(TMUX_WRAP)$(DOCKER) run --rm --network $(PG_NETWORK) $(ENV_FILE) $(DATA_VOL) $(CLASSIFIER_IMG) \
 	        pnpm exec tsx src/classify-jobs.ts
+
+classify-company-kinds: ## Classify companies as employer/staffing/jobboard/platform (writes company_kinds). Manual rows preserved.
+	$(TMUX_WRAP)$(DOCKER) run --rm --network $(PG_NETWORK) $(ENV_FILE) $(DATA_VOL) $(CLASSIFIER_IMG) \
+	        pnpm exec tsx src/classify-company-kinds.ts
+
+group-companies: ## Group company-name variants onto a canonical brand (writes company_aliases). Re-runnable.
+	$(TMUX_WRAP)$(DOCKER) run --rm --network $(PG_NETWORK) $(ENV_FILE) $(DATA_VOL) $(CLASSIFIER_IMG) \
+	        pnpm exec tsx src/group-companies.ts
 
 enrich: ## Fetch German-language company descriptions for the top firms. `BG=1` to detach.
 	$(TMUX_WRAP)$(DOCKER) run --rm --network $(PG_NETWORK) $(ENV_FILE) $(DATA_VOL) $(CLASSIFIER_IMG) \

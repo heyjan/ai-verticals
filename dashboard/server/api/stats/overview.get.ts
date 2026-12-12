@@ -19,7 +19,12 @@ export default defineEventHandler(async () => {
   const [overview] = await db
     .select({
       total: count(),
-      totalCompanies: countDistinct(jobs.company),
+      // Distinct CANONICAL companies — counting raw strings inflates the
+      // figure, since one employer appears under several scraped names
+      // ("Accenture DACH" / "Accenture Dienstleistungen GmbH" / "Accenture").
+      totalCompanies: sql<number>`count(DISTINCT COALESCE(
+        (SELECT ca.canonical FROM company_aliases ca WHERE ca.variant = ${jobs.company}), ${jobs.company}
+      )) FILTER (WHERE ${jobs.company} <> '')`.mapWith(Number),
       totalCities: countDistinct(jobs.city),
       totalCategories: countDistinct(jobs.category),
       withSalary: sql<number>`count(*) FILTER (WHERE EXISTS (

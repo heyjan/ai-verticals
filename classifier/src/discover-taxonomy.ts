@@ -10,20 +10,12 @@
 import { config } from 'dotenv'
 import { db, pg, subcategories, tools } from '@ai-job-classifier/db'
 import { sql } from 'drizzle-orm'
-import OpenAI from 'openai'
+
+import { MODEL, REQUEST_EXTRAS, assertModelAvailable, createClient, truncate } from './deepseek.ts'
 
 config({ path: '.env' })
 
-const apiKey = process.env.DEEPSEEK_API_KEY
-if (!apiKey) {
-  console.error('[discover] Missing DEEPSEEK_API_KEY in .env')
-  process.exit(1)
-}
-
-const client = new OpenAI({
-  baseURL: 'https://api.deepseek.com',
-  apiKey,
-})
+const client = createClient('discover')
 
 const SAMPLE_SIZE = 120
 const DESC_CHAR_LIMIT = 400
@@ -48,13 +40,14 @@ async function discoverForCategory(
 ): Promise<SubSegmentResponse | null> {
   const sampleText = samples
     .map((s, i) => {
-      const desc = (s.description || '').slice(0, DESC_CHAR_LIMIT)
+      const desc = truncate(s.description, DESC_CHAR_LIMIT)
       return `${i + 1}. [${s.title}] ${desc}`
     })
     .join('\n')
 
   const res = await client.chat.completions.create({
-    model: 'deepseek-chat',
+    model: MODEL,
+    ...REQUEST_EXTRAS,
     response_format: { type: 'json_object' },
     messages: [
       {
@@ -98,6 +91,8 @@ Rules:
 }
 
 async function main(): Promise<void> {
+  await assertModelAvailable(client, 'discover')
+
   const categoryRows = await db.execute<{ category: string }>(
     sql`SELECT DISTINCT category FROM jobs WHERE category <> 'Other' ORDER BY category`,
   )

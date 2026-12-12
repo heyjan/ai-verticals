@@ -163,6 +163,58 @@ export const companyDescriptions = pgTable('company_descriptions', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 })
 
+// Maps a scraped company string onto the brand it belongs to, so counts stop
+// fragmenting across spellings ("Accenture DACH", "Accenture Dienstleistungen
+// GmbH" and "Accenture" are one employer for ranking purposes).
+//
+// Deliberately a mapping table rather than a rewrite of `jobs.company`: the
+// scraped string stays intact (it is part of the dedup signal and of the
+// source record), grouping decisions can be re-run or corrected without
+// touching job rows, and the dashboard opts in by joining.
+//
+// Scope is brand level — subsidiaries fold into the parent (IBM Zurich -> IBM)
+// but independently listed firms do not (Siemens Healthineers stays its own).
+// Distinct organisations that merely share a first word never group:
+// TU München and TU Darmstadt are separate, as are the Fraunhofer institutes.
+export const companyAliases = pgTable('company_aliases', {
+  id: serial('id').primaryKey(),
+  variant: text('variant').notNull().unique(),
+  canonical: text('canonical').notNull(),
+  // 'llm' when the judge decided, 'exact' for trivial spelling/case variants.
+  source: text('source').notNull().default('llm'),
+  confidence: text('confidence'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index('company_aliases_canonical_idx').on(t.canonical)])
+
+// What kind of party posted a listing, keyed on the CANONICAL company name
+// (see company_aliases). "Top employers hiring AI talent" is wrong if the top
+// of the list is recruiters and job boards republishing other people's ads.
+//
+// Kinds:
+//   employer  — hires for itself. Consultancies count: Accenture staffing a
+//               client project is still employing the person.
+//   staffing  — recruits on behalf of an undisclosed client (APRIORI,
+//               Stolzberger). The role is real, the employer is not them.
+//   jobboard  — republishes ads that exist elsewhere (Instaffo, Jobster), so
+//               its rows are duplicates of a listing already in the data.
+//   platform  — gig/crowdwork marketplace posting one remote engagement across
+//               many cities (DataAnnotation).
+//
+// Absent row = employer. Kept separate from company_aliases because grouping
+// and party-kind are independent questions, and `source='manual'` rows are
+// preserved when the classifier re-runs.
+export const companyKinds = pgTable('company_kinds', {
+  id: serial('id').primaryKey(),
+  company: text('company').notNull().unique(),
+  kind: text('kind').notNull(),
+  reason: text('reason'),
+  confidence: text('confidence'),
+  source: text('source').notNull().default('llm'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index('company_kinds_kind_idx').on(t.kind)])
+
 // --- Auth (nuxt-auth-utils) -------------------------------------------------
 // A dashboard visitor identity. Created lazily on first OAuth login or first
 // passkey (WebAuthn) registration. `email` is nullable because some providers
