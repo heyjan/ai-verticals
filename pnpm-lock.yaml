@@ -190,7 +190,7 @@ importers:
         version: 0.45.4(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)(gel@2.2.0(supports-color@10.2.2))(postgres@3.4.11)
       openai:
         specifier: ^6.37.0
-        version: 6.45.0(ws@8.23.2)(zod@4.6.7)
+        version: 6.49.0(ws@8.23.2)(zod@4.6.7)
       postgres:
         specifier: ^3.4.5
         version: 3.4.11
@@ -4710,8 +4710,8 @@ packages:
     resolution: {integrity: sha512-smsWv2LzFjP03xmvFoJ331ss6h+jixfA4UUV/Bsiyuu4YJPfN+FIQGOIiv4w9/+MoHkfkJ22UIaQWRVFRfH6Vw==}
     engines: {node: '>=20'}
 
-  openai@6.45.0:
-    resolution: {integrity: sha512-5DQVNErssk0afNpTTHUm/qZPU4iKR9OYdNid8Ib4puq4gHNNvGWZht2zY4h9a8JMF949Ik6m8gQutllVPbjdnw==}
+  openai@6.49.0:
+    resolution: {integrity: sha512-aYCc0C6L864eR6WSYIwQGyXriw/nIyZx0ObvhzOEVuk0zoBDpynjSbrionWI7q65B5H8jJX0DXR9snEzM6bfPg==}
     peerDependencies:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
       '@smithy/hash-node': '>=4.3.0 <5'
@@ -10787,7 +10787,7 @@ snapshots:
       powershell-utils: 0.1.0
       wsl-utils: 0.3.1
 
-  openai@6.45.0(ws@8.23.2)(zod@4.6.7):
+  openai@6.49.0(ws@8.23.2)(zod@4.6.7):
     optionalDependencies:
       ws: 8.23.2
       zod: 4.6.7
