@@ -1,7 +1,8 @@
 /**
  * GET /api/jobs
  *
- * Paginated job listing with optional filters.
+ * Paginated job listing with optional filters. `search` is ranked by BM25
+ * (pg_textsearch, index jobs_search_bm25_idx over title+company+description).
  */
 
 import { jobSalaries, jobs } from '@ai-job-classifier/db'
@@ -23,9 +24,17 @@ export default defineEventHandler(async (event) => {
   const filters: SQL[] = [eq(jobs.active, true)]
   if (category) filters.push(eq(jobs.category, category))
   if (city) filters.push(eq(jobs.city, city))
-  if (search) {
+  // Must match the indexed expression in migration 0010 exactly. The index is
+  // named explicitly: drizzle sends prepared statements, where pg_textsearch
+  // can't infer it. `<@>` returns negative BM25 scores (lower = better, 0 = no
+  // match). Substring matches on title/company are kept so partial words
+  // ("Accent") still find rows BM25 tokenisation would miss.
+  const bm25Score = search
+    ? sql<number>`((${jobs.title} || ' ' || ${jobs.company} || ' ' || ${jobs.description}) <@> to_bm25query(${search}, 'jobs_search_bm25_idx'))`
+    : undefined
+  if (search && bm25Score) {
     const term = `%${search}%`
-    const expr = or(ilike(jobs.title, term), ilike(jobs.company, term))
+    const expr = or(ilike(jobs.title, term), ilike(jobs.company, term), sql`${bm25Score} < 0`)
     if (expr) filters.push(expr)
   }
   const where = filters.length ? and(...filters) : undefined
@@ -59,7 +68,7 @@ export default defineEventHandler(async (event) => {
     .from(jobs)
     .leftJoin(jobSalaries, and(eq(jobSalaries.jobId, jobs.id), isShownSalary))
     .where(where)
-    .orderBy(asc(jobs.id))
+    .orderBy(...(bm25Score ? [asc(bm25Score), asc(jobs.id)] : [asc(jobs.id)]))
     .limit(limit)
     .offset(offset)
 
