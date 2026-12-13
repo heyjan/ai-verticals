@@ -229,7 +229,18 @@ async function main(): Promise<void> {
     await db
       .update(jobs)
       .set({
-        source: m.source,
+        // Relabelling the source can collide with jobs_source_unique when
+        // another row already holds (m.source, this source_id) — e.g. Xing
+        // reusing a listing id for a retitled job, leaving an old
+        // 'linkedin+xing' row next to a new 'xing' one. Keep the current
+        // source then; the enrichment below still applies. Without this one
+        // collision aborted the whole import.
+        source: sql`CASE WHEN EXISTS (
+          SELECT 1 FROM ${jobs} AS other
+          WHERE other.source = ${m.source}
+            AND other.source_id = ${jobs.sourceId}
+            AND other.id <> ${jobs.id}
+        ) THEN ${jobs.source} ELSE ${m.source} END`,
         description: sql`CASE WHEN ${m.description ?? ''} = '' THEN ${jobs.description} ELSE ${m.description ?? ''} END`,
         salary: sql`CASE WHEN ${m.salary ?? ''} = '' THEN ${jobs.salary} ELSE ${m.salary ?? ''} END`,
         jobLevel: sql`CASE WHEN ${m.job_level ?? ''} = '' THEN ${jobs.jobLevel} ELSE ${m.job_level ?? ''} END`,
