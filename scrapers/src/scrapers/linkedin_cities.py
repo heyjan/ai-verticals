@@ -11,6 +11,7 @@ Usage:
 """
 
 import json
+import os
 import time
 import random
 import argparse
@@ -48,6 +49,13 @@ def new_session() -> curl_requests.Session:
     session.headers.update({
         "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
     })
+    # LINKEDIN_PROXY_URL (from .env): the guest API rate-limits this server's
+    # datacenter IP hard (thousands of 429s per run, 30-55h runtimes). A
+    # rotating residential proxy spreads requests over many exit IPs.
+    # Empty/unset -> direct.
+    proxy_url = os.environ.get("LINKEDIN_PROXY_URL", "").strip()
+    if proxy_url:
+        session.proxies = {"http": proxy_url, "https": proxy_url}
     return session
 
 
@@ -79,6 +87,9 @@ def parse_card(card) -> dict | None:
 
 
 RATE_LIMIT_BACKOFFS = (30.0, 60.0, 120.0)
+# Behind the rotating proxy each attempt leaves from a fresh exit IP, so a 429
+# needs only a short pause, not for LinkedIn's window to slide.
+PROXY_RATE_LIMIT_BACKOFFS = (2.0, 5.0, 10.0, 30.0)
 
 
 def _get_with_backoff(
@@ -94,12 +105,23 @@ def _get_with_backoff(
     window slide; usually one 30s wait is enough.
     """
     resp = None
-    for attempt, wait in enumerate((0.0,) + RATE_LIMIT_BACKOFFS):
+    proxied = bool(session.proxies)
+    backoffs = PROXY_RATE_LIMIT_BACKOFFS if proxied else RATE_LIMIT_BACKOFFS
+    for attempt, wait in enumerate((0.0,) + backoffs):
         if wait > 0:
             print(f"      429 rate-limited; sleeping {wait:.0f}s before retry {attempt}", flush=True)
             time.sleep(wait)
         try:
-            resp = session.get(url, params=params, timeout=15)
+            if proxied:
+                # A Session holds one curl handle and keeps its connection to
+                # the proxy alive, which pins the exit IP. A throwaway session
+                # per request opens a new proxy connection -> new exit IP.
+                with curl_requests.Session(
+                    impersonate="chrome", headers=dict(session.headers), proxies=session.proxies,
+                ) as fresh:
+                    resp = fresh.get(url, params=params, timeout=30)
+            else:
+                resp = session.get(url, params=params, timeout=15)
         except Exception as e:
             print(f"      request error: {e}", flush=True)
             return None
