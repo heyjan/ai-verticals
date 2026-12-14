@@ -97,6 +97,13 @@ def merge_duplicate(existing: dict, new: dict) -> dict:
           and len(new.get("salary") or "") > len(existing.get("salary") or "")):
         merged["salary"] = new.get("salary", "")
         merged["salary_info"] = new.get("salary_info")
+
+    # Union the search hits so a merged posting keeps every keyword/city
+    # search that found any of its copies.
+    hits = list(existing.get("search_hits") or [])
+    hits += [h for h in (new.get("search_hits") or []) if h not in hits]
+    if hits:
+        merged["search_hits"] = hits
     return merged
 
 

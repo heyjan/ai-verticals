@@ -38,6 +38,8 @@ from .dedup.text import normalize_company
 ENRICH_FIELDS = (
     "source", "description", "salary", "salary_info", "job_level", "posted_ago",
     "date_posted", "contract_type", "sector", "location",
+    # Not a row field: the importer upserts these into job_search_hits.
+    "search_hits",
 )
 
 

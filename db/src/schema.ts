@@ -155,6 +155,30 @@ export const jobSalaries = pgTable(
   (t) => [index('job_salaries_kind_idx').on(t.kind)],
 )
 
+// Which scraper search (keyword x city) found each job, so the keyword list can
+// be judged on what it actually brings in. One row per (job, source, keyword,
+// city); times_seen counts the imports that saw that hit again. Migration 0011.
+export const jobSearchHits = pgTable(
+  'job_search_hits',
+  {
+    jobId: integer('job_id')
+      .notNull()
+      .references(() => jobs.id, { onDelete: 'cascade' }),
+    source: text('source').notNull(),
+    keyword: text('keyword').notNull(),
+    city: text('city').notNull(),
+    timesSeen: integer('times_seen').notNull().default(1),
+    firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: 'job_search_hits_pk', columns: [t.jobId, t.source, t.keyword, t.city] }),
+    index('job_search_hits_keyword_idx').on(t.source, t.keyword),
+  ],
+)
+
 export const companyDescriptions = pgTable('company_descriptions', {
   id: serial('id').primaryKey(),
   company: text('company').notNull().unique(),
