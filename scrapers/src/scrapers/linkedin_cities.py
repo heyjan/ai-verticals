@@ -218,11 +218,19 @@ def scrape_city(
 
     seen_ids: set[str] = set()
     all_jobs: list[dict] = []
+    # job_id -> job, so a repeat sighting can record its keyword on the job
+    # that was kept (see search_hits below).
+    by_id: dict[str, dict] = {}
+    # Per-keyword effort and yield for this city. Keywords run in order and
+    # stop at max_per_city, so a keyword missing here never ran (capped=True
+    # on the one that hit the cap). Needed to read job_search_hits fairly.
+    kw_stats: dict[str, dict] = {}
 
     for kw in KEYWORDS:
         remaining = max_per_city - len(all_jobs)
         if remaining <= 0:
             break
+        ks = kw_stats[kw] = {"pages": 0, "results": 0, "new": 0, "capped": False}
 
         print(f"  [{kw}] searching in {city}...")
         start = 0
@@ -236,6 +244,8 @@ def scrape_city(
                 print(f"    Error at start={start}: {e}")
                 break
 
+            ks["pages"] += 1
+            ks["results"] += len(page_jobs)
             if not page_jobs:
                 consecutive_empty += 1
                 if consecutive_empty >= 2:
@@ -247,9 +257,18 @@ def scrape_city(
             consecutive_empty = 0
             page_new = 0
             for job in page_jobs:
+                # search_hits: every (keyword, city) search that returned this
+                # posting, carried through merge/resolve into job_search_hits.
+                # Used to judge which KEYWORDS earn their requests.
+                hit = {"source": "linkedin", "keyword": kw, "city": city}
                 if job["job_id"] in seen_ids:
+                    prev = by_id.get(job["job_id"])
+                    if prev is not None and hit not in prev["search_hits"]:
+                        prev["search_hits"].append(hit)
                     continue
                 seen_ids.add(job["job_id"])
+                job["search_hits"] = [hit]
+                by_id[job["job_id"]] = job
 
                 if fetch_descriptions:
                     time.sleep(random.uniform(delay_range[0] * 0.5, delay_range[1] * 0.5))
@@ -270,6 +289,8 @@ def scrape_city(
             start += RESULTS_PER_PAGE
             time.sleep(random.uniform(*delay_range))
 
+        ks["new"] = kw_new
+        ks["capped"] = len(all_jobs) >= max_per_city
         print(f"    → {kw_new} new unique jobs")
 
     new_ids = seen_ids - existing_ids
@@ -280,6 +301,7 @@ def scrape_city(
         "total_unique": len(seen_ids),
         "new_vs_existing": len(new_ids),
         "duplicates": len(duplicate_ids),
+        "keywords": kw_stats,
     }
 
     print(f"\n  RESULT for {city}:")
@@ -425,6 +447,7 @@ def main():
     all_jobs: list[dict] = []
     all_stats: list[dict] = []
     global_seen: set[str] = set()
+    global_by_id: dict[str, dict] = {}
 
     for idx, city in enumerate(cities, start=1):
         progress.city_start(city, idx, len(cities))
@@ -448,9 +471,16 @@ def main():
 
         for job in result["jobs"]:
             jid = str(job.get("job_id", ""))
-            if jid and jid not in global_seen:
+            if not jid:
+                continue
+            if jid not in global_seen:
                 global_seen.add(jid)
+                global_by_id[jid] = job
                 all_jobs.append(job)
+            else:
+                # Found again from another city: keep its hits on the kept copy.
+                kept = global_by_id[jid]["search_hits"]
+                kept.extend(h for h in job.get("search_hits", []) if h not in kept)
 
         all_stats.append(result["stats"])
         progress.city_done(city, idx, len(cities), result["stats"])

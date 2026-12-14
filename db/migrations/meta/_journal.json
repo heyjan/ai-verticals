@@ -78,6 +78,13 @@
       "when": 1784332800000,
       "tag": "0010_add_pg_textsearch",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1784419200000,
+      "tag": "0011_add_job_search_hits",
+      "breakpoints": true
     }
   ]
 }

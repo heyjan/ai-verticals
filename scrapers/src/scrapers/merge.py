@@ -55,6 +55,8 @@ def parse_linkedin(job: dict) -> dict:
         "contract_type": (job.get("employment_type") or job.get("contractType") or "").strip(),
         "sector": (job.get("industries") or job.get("sector") or "").strip(),
         "url": (job.get("url") or job.get("jobUrl") or "").strip(),
+        # Which (keyword, city) searches found it; see linkedin_cities.
+        "search_hits": job.get("search_hits") or [],
     }
 
 
