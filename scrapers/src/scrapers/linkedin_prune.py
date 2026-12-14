@@ -43,7 +43,8 @@ import time
 from datetime import date
 from pathlib import Path
 
-from .linkedin_cities import DETAIL_URL, RATE_LIMIT_BACKOFFS, new_session
+from .linkedin_cities import DETAIL_URL, new_session
+from ._linkedin_state import BACKOFFS as RATE_LIMIT_BACKOFFS, retry_seconds
 
 # A live guest job card renders an apply call-to-action; a closed one
 # replaces it with the "No longer accepting applications" banner. The
@@ -99,6 +100,8 @@ def fetch(session, url: str):
     """
     resp = None
     for attempt, wait in enumerate((0.0,) + RATE_LIMIT_BACKOFFS):
+        if resp is not None and resp.status_code in THROTTLE_CODES:
+            wait = max(wait, retry_seconds(resp.headers.get("Retry-After")))
         if wait > 0:
             print(f"      throttled; sleeping {wait:.0f}s before retry {attempt}", flush=True)
             time.sleep(wait)
@@ -241,4 +244,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    from ._linkedin_state import worker_lock
+
+    with worker_lock():
+        main()
