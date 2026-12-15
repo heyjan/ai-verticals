@@ -22,12 +22,38 @@ unset BG
 
 log() { echo "[linkedin-daily] $(date -Iseconds) $*"; }
 
+# Keep one daily pipeline through import, including when started outside cron.
+mkdir -p data/raw
+exec 9>>data/raw/.linkedin-daily.lock
+flock -n -E 75 9 || {
+  status=$?
+  if [ "$status" -ne 75 ]; then exit "$status"; fi
+  log "daily pipeline already running, skipping"
+  exit 0
+}
+
 # Final (non-partial, non-log) per-city output files, newest first.
 newest_final() { ls -t data/raw/linkedin_cities_2*.json 2>/dev/null | head -1 || true; }
 
 log "step 1/5 — scraping LinkedIn jobs posted in the past 24h"
 before="$(newest_final)"
-make linkedin-24hours
+# The scraper stops on a request that stays rate-limited through all retries
+# but keeps a checkpoint, so re-running it resumes where it stopped. Retry the
+# step instead of losing the night's run (SCRAPE_ATTEMPTS, SCRAPE_RETRY_WAIT).
+attempts="${SCRAPE_ATTEMPTS:-20}"
+# Checkpoint key = the day this pipeline started (fixed before the loop, so a
+# retry after midnight still resumes tonight's run). A run that gave up stays
+# behind under its own date and is not replayed by the next evening's run.
+run_id="daily-$(date +%F)"
+for i in $(seq 1 "$attempts"); do
+  if make linkedin-24hours ARGS="--run-id $run_id"; then break; fi
+  if [ "$i" -eq "$attempts" ]; then
+    log "scrape failed $attempts times — giving up (checkpoint kept for a manual re-run)"
+    exit 1
+  fi
+  log "scrape stopped (attempt $i/$attempts); resuming from checkpoint in ${SCRAPE_RETRY_WAIT:-60}s"
+  sleep "${SCRAPE_RETRY_WAIT:-60}"
+done
 
 after="$(newest_final)"
 if [ -z "$after" ] || [ "$after" = "$before" ]; then
