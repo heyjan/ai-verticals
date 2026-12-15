@@ -112,8 +112,8 @@ scrape-linkedin-cities: ## Run LinkedIn per-city scraper. ARGS="--cities berlin,
 linkedin-7days: ## Backfill: LinkedIn per-city scrape of jobs posted in the past 7 days. `BG=1` to detach.
 	$(TMUX_WRAP)$(DOCKER) run --rm $(DATA_VOL) $(SCRAPERS_IMG) python -m scrapers.linkedin_cities --since week $(ARGS)
 
-linkedin-24hours: ## Daily (cron): LinkedIn per-city scrape of jobs posted in the past 24 hours. `BG=1` to detach.
-	$(TMUX_WRAP)$(DOCKER) run --rm $(DATA_VOL) $(SCRAPERS_IMG) python -m scrapers.linkedin_cities --since 24h $(ARGS)
+linkedin-24hours: ## Daily (cron): LinkedIn per-city scrape of jobs posted in the past 24 hours. Uses LINKEDIN_PROXY_URL from .env if set. `BG=1` to detach.
+	$(TMUX_WRAP)$(DOCKER) run --rm $(ENV_FILE) $(DATA_VOL) $(SCRAPERS_IMG) python -m scrapers.linkedin_cities --since 24h $(ARGS)
 
 linkedin-daily: ## Full LinkedIn 24h pipeline: scrape past 24h -> merge -> cross-DB dedup + import. `BG=1` to detach (cron-friendly).
 	$(TMUX_WRAP)scripts/linkedin_daily.sh

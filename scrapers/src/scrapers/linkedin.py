@@ -275,4 +275,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    from ._linkedin_state import worker_lock
+
+    with worker_lock():
+        main()

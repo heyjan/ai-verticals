@@ -11,8 +11,7 @@ Usage:
 """
 
 import json
-import time
-import random
+import os
 import argparse
 from pathlib import Path
 from datetime import datetime
@@ -22,6 +21,7 @@ from bs4 import BeautifulSoup
 
 from ._cities import COUNTRYWIDE, KEYWORDS, SEARCH_DISTANCE_MILES, TARGET_CITIES
 from ._progress import ProgressLog
+from ._linkedin_state import STATE, Checkpoint, PacedSession, worker_lock, write_json
 
 
 SEARCH_URL = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
@@ -48,6 +48,14 @@ def new_session() -> curl_requests.Session:
     session.headers.update({
         "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
     })
+    # LINKEDIN_PROXY_URL (from .env): the guest API rate-limits this server's
+    # datacenter IP hard (thousands of 429s per run, 30-55h runtimes). A
+    # rotating residential proxy spreads requests over many exit IPs.
+    # Empty/unset -> direct.
+    proxy_url = os.environ.get("LINKEDIN_PROXY_URL", "").strip()
+    if proxy_url:
+        session.trust_env = False
+        session.proxies = {"http": proxy_url, "https": proxy_url}
     return session
 
 
@@ -78,46 +86,20 @@ def parse_card(card) -> dict | None:
     }
 
 
-RATE_LIMIT_BACKOFFS = (30.0, 60.0, 120.0)
-
-
-def _get_with_backoff(
-    session: curl_requests.Session, url: str, params: dict | None = None,
-) -> object | None:
-    """GET that retries on HTTP 429 with progressively longer sleeps.
-
-    LinkedIn's guest API tolerates short bursts but returns 429 with a
-    792-byte body when its sliding rate limit is exceeded. Treating that
-    as an 'empty page' (the prior behaviour) aborted the current keyword
-    after two consecutive 429s, then immediately moved to the next
-    keyword and tripped the same limit. The backoff lets the limit
-    window slide; usually one 30s wait is enough.
-    """
-    resp = None
-    for attempt, wait in enumerate((0.0,) + RATE_LIMIT_BACKOFFS):
-        if wait > 0:
-            print(f"      429 rate-limited; sleeping {wait:.0f}s before retry {attempt}", flush=True)
-            time.sleep(wait)
-        try:
-            resp = session.get(url, params=params, timeout=15)
-        except Exception as e:
-            print(f"      request error: {e}", flush=True)
-            return None
-        if resp.status_code != 429:
-            return resp
-    return resp  # final 429 — caller decides
-
-
-def fetch_detail(session: curl_requests.Session, job_id: str) -> dict:
+def fetch_detail(session: PacedSession, job_id: str) -> dict:
     url = DETAIL_URL.format(job_id=job_id)
-    resp = _get_with_backoff(session, url)
-    if resp is None or resp.status_code != 200:
+    resp = session.get(url)
+    if resp.status_code in (404, 410):
         return {}
+    if resp.status_code != 200:
+        raise RuntimeError(f"Detail HTTP {resp.status_code}")
 
     soup = BeautifulSoup(resp.text, "lxml")
 
     desc_el = soup.find("div", class_="description__text")
     description = desc_el.get_text(" ", strip=True) if desc_el else ""
+    if not description and soup.find("html"):
+        raise RuntimeError("Unexpected LinkedIn detail markup")
 
     LABEL_MAP = {
         "seniority level": "seniority_level",
@@ -148,7 +130,7 @@ def fetch_detail(session: curl_requests.Session, job_id: str) -> dict:
 
 
 def search_page(
-    session: curl_requests.Session, keyword: str, start: int, city: str,
+    session: PacedSession, keyword: str, start: int, city: str,
     time_posted_range: str | None,
 ) -> list[dict]:
     # Country-wide sweep: drop the city prefix and search Germany as a whole.
@@ -166,26 +148,28 @@ def search_page(
     # (e.g. Neu-Ulm around Ulm). The nation-wide sweep needs no radius.
     if city != COUNTRYWIDE:
         params["distance"] = SEARCH_DISTANCE_MILES
-    resp = _get_with_backoff(session, SEARCH_URL, params=params)
-    if resp is None or resp.status_code != 200:
-        return []
+    resp = session.get(SEARCH_URL, params=params)
+    if resp.status_code != 200:
+        raise RuntimeError(f"Search HTTP {resp.status_code}")
 
     soup = BeautifulSoup(resp.text, "lxml")
     cards = soup.find_all("li")
     jobs = []
     for card in cards:
         parsed = parse_card(card)
-        if parsed:
+        if parsed and parsed["job_id"]:
             jobs.append(parsed)
+    if not jobs and (soup.find("html") or cards):
+        raise RuntimeError("Unexpected LinkedIn search markup")
     return jobs
 
 
 def scrape_city(
-    session: curl_requests.Session,
+    session: PacedSession,
     city: str,
     existing_ids: set[str],
     max_per_city: int,
-    delay_range: tuple[float, float],
+    checkpoint: Checkpoint,
     fetch_descriptions: bool,
     time_posted_range: str | None,
 ) -> dict:
@@ -196,11 +180,19 @@ def scrape_city(
 
     seen_ids: set[str] = set()
     all_jobs: list[dict] = []
+    # job_id -> job, so a repeat sighting can record its keyword on the job
+    # that was kept (see search_hits below).
+    by_id: dict[str, dict] = {}
+    # Per-keyword effort and yield for this city. Keywords run in order and
+    # stop at max_per_city, so a keyword missing here never ran (capped=True
+    # on the one that hit the cap). Needed to read job_search_hits fairly.
+    kw_stats: dict[str, dict] = {}
 
     for kw in KEYWORDS:
         remaining = max_per_city - len(all_jobs)
         if remaining <= 0:
             break
+        ks = kw_stats[kw] = {"pages": 0, "results": 0, "new": 0, "capped": False}
 
         print(f"  [{kw}] searching in {city}...")
         start = 0
@@ -208,30 +200,39 @@ def scrape_city(
         kw_new = 0
 
         while start <= MAX_START and len(all_jobs) < max_per_city:
-            try:
-                page_jobs = search_page(session, kw, start, city, time_posted_range)
-            except Exception as e:
-                print(f"    Error at start={start}: {e}")
-                break
+            page_jobs = checkpoint.page(
+                (city, kw, start),
+                lambda: search_page(session, kw, start, city, time_posted_range),
+            )
 
+            ks["pages"] += 1
+            ks["results"] += len(page_jobs)
             if not page_jobs:
                 consecutive_empty += 1
                 if consecutive_empty >= 2:
                     break
                 start += RESULTS_PER_PAGE
-                time.sleep(random.uniform(*delay_range))
                 continue
 
             consecutive_empty = 0
             page_new = 0
             for job in page_jobs:
+                # search_hits: every (keyword, city) search that returned this
+                # posting, carried through merge/resolve into job_search_hits.
+                # Used to judge which KEYWORDS earn their requests.
+                hit = {"source": "linkedin", "keyword": kw, "city": city}
                 if job["job_id"] in seen_ids:
+                    prev = by_id.get(job["job_id"])
+                    if prev is not None and hit not in prev["search_hits"]:
+                        prev["search_hits"].append(hit)
                     continue
                 seen_ids.add(job["job_id"])
+                job["search_hits"] = [hit]
+                by_id[job["job_id"]] = job
 
                 if fetch_descriptions:
-                    time.sleep(random.uniform(delay_range[0] * 0.5, delay_range[1] * 0.5))
-                    detail = fetch_detail(session, job["job_id"])
+                    jid = job["job_id"]
+                    detail = checkpoint.detail(jid, lambda: fetch_detail(session, jid))
                     job.update(detail)
 
                 all_jobs.append(job)
@@ -246,8 +247,9 @@ def scrape_city(
                     break
 
             start += RESULTS_PER_PAGE
-            time.sleep(random.uniform(*delay_range))
 
+        ks["new"] = kw_new
+        ks["capped"] = len(all_jobs) >= max_per_city
         print(f"    → {kw_new} new unique jobs")
 
     new_ids = seen_ids - existing_ids
@@ -258,6 +260,7 @@ def scrape_city(
         "total_unique": len(seen_ids),
         "new_vs_existing": len(new_ids),
         "duplicates": len(duplicate_ids),
+        "keywords": kw_stats,
     }
 
     print(f"\n  RESULT for {city}:")
@@ -314,8 +317,7 @@ def save_results(
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
     json_path = output_dir / f"linkedin_cities_{timestamp}.json"
-    with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(all_jobs, f, ensure_ascii=False, indent=2)
+    write_json(json_path, all_jobs)
     print(f"\nJSON saved: {json_path} ({len(all_jobs)} jobs)")
 
     log_path = output_dir / f"linkedin_cities_log_{timestamp}.json"
@@ -382,7 +384,21 @@ def main():
             f"week = initial backfill (default: {DEFAULT_SINCE})"
         ),
     )
+    parser.add_argument("--fresh", action="store_true", help="Discard matching unfinished run")
+    parser.add_argument(
+        "--run-id", default=None,
+        help="Part of the checkpoint key. The daily script passes the date it started, "
+             "so a run resumes only its own checkpoint, never one left by an earlier day",
+    )
+    parser.add_argument("--cache-hours", type=int, default=168, help="Description lifetime (0 disables reuse)")
     args = parser.parse_args()
+    if args.cache_hours < 0 or not 0 <= args.delay_min <= args.delay_max:
+        parser.error("Invalid cache lifetime or delay range")
+    with worker_lock(), new_session() as client:
+        run(args, PacedSession(client, (args.delay_min, args.delay_max)))
+
+
+def run(args, session: PacedSession):
 
     time_posted_range = TIME_WINDOWS[args.since]
     print(f"Date-posted window: --since {args.since} (f_TPR={time_posted_range or 'none'})")
@@ -398,11 +414,16 @@ def main():
     progress = ProgressLog(output_dir, "linkedin", run_ts)
     progress.start(cities, args.max_per_city)
 
-    session = new_session()
+    config = [cities, KEYWORDS, SEARCH_DISTANCE_MILES, args.since,
+              args.max_per_city, args.no_descriptions, str(output_dir.resolve())]
+    if args.run_id:
+        config.append(args.run_id)
+    checkpoint = Checkpoint(STATE, config, args.cache_hours, args.fresh)
 
     all_jobs: list[dict] = []
     all_stats: list[dict] = []
     global_seen: set[str] = set()
+    global_by_id: dict[str, dict] = {}
 
     for idx, city in enumerate(cities, start=1):
         progress.city_start(city, idx, len(cities))
@@ -410,38 +431,44 @@ def main():
             result = scrape_city(
                 session, city, existing_ids,
                 max_per_city=args.max_per_city,
-                delay_range=(args.delay_min, args.delay_max),
+                checkpoint=checkpoint,
                 fetch_descriptions=not args.no_descriptions,
                 time_posted_range=time_posted_range,
             )
         except Exception as e:
             all_stats.append({"city": city, "error": str(e)})
             progress.city_error(city, idx, len(cities), str(e))
-            continue
-
-        if "error" in result:
-            all_stats.append({"city": city, "error": result["error"]})
-            progress.city_error(city, idx, len(cities), result["error"])
-            continue
+            raise
 
         for job in result["jobs"]:
             jid = str(job.get("job_id", ""))
-            if jid and jid not in global_seen:
+            if not jid:
+                continue
+            if jid not in global_seen:
                 global_seen.add(jid)
+                global_by_id[jid] = job
                 all_jobs.append(job)
+            else:
+                # Found again from another city: keep its hits on the kept copy.
+                kept = global_by_id[jid]["search_hits"]
+                kept.extend(h for h in job.get("search_hits", []) if h not in kept)
 
         all_stats.append(result["stats"])
         progress.city_done(city, idx, len(cities), result["stats"])
         save_partial(all_jobs, all_stats, output_dir, run_ts)
-        time.sleep(random.uniform(5.0, 10.0))
 
-    progress.finished({"jobs": len(all_jobs), "cities": len(cities)})
+
 
     if all_jobs:
         save_results(all_jobs, all_stats, output_dir, run_ts)
         print(f"\nDone! Collected {len(all_jobs)} unique jobs across {len(cities)} cities.")
     else:
         print("\nNo jobs collected.")
+
+    progress.finished({"jobs": len(all_jobs), "cities": len(cities),
+                       "cache_hits": checkpoint.hits, "replayed": checkpoint.replayed,
+                       "throttled": session.throttled})
+    checkpoint.finish()
 
 
 if __name__ == "__main__":
