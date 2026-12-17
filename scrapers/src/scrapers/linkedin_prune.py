@@ -44,7 +44,9 @@ from datetime import date
 from pathlib import Path
 
 from .linkedin_cities import DETAIL_URL, new_session
-from ._linkedin_state import BACKOFFS as RATE_LIMIT_BACKOFFS, retry_seconds
+from ._linkedin_state import retry_seconds
+
+RATE_LIMIT_BACKOFFS = (30, 60, 120)
 
 # A live guest job card renders an apply call-to-action; a closed one
 # replaces it with the "No longer accepting applications" banner. The

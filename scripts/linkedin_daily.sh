@@ -20,6 +20,9 @@ cd "$ROOT"
 # every step and spawn nested sessions).
 unset BG
 
+# Scrape route, set with `make linkedin-daily VIA=local`.
+export VIA="${VIA:-proxy}"
+
 log() { echo "[linkedin-daily] $(date -Iseconds) $*"; }
 
 # Keep one daily pipeline through import, including when started outside cron.
@@ -35,7 +38,7 @@ flock -n -E 75 9 || {
 # Final (non-partial, non-log) per-city output files, newest first.
 newest_final() { ls -t data/raw/linkedin_cities_2*.json 2>/dev/null | head -1 || true; }
 
-log "step 1/5 — scraping LinkedIn jobs posted in the past 24h"
+log "step 1/5 — scraping LinkedIn jobs posted in the past 24h (via $VIA)"
 before="$(newest_final)"
 # The scraper stops on a request that stays rate-limited through all retries
 # but keeps a checkpoint, so re-running it resumes where it stopped. Retry the

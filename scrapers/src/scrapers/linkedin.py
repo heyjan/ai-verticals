@@ -12,6 +12,8 @@ from datetime import datetime
 from curl_cffi import requests as curl_requests
 from bs4 import BeautifulSoup
 
+from ._linkedin_state import IMPERSONATIONS, warm_up
+
 
 SEARCH_URL = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
 DETAIL_URL = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{job_id}"
@@ -20,7 +22,9 @@ MAX_START = 999
 
 
 def new_session() -> curl_requests.Session:
-    session = curl_requests.Session(impersonate="chrome")
+    browser = random.choice(IMPERSONATIONS)
+    print(f"Browser profile: {browser}", flush=True)
+    session = curl_requests.Session(impersonate=browser)
     session.headers.update({
         "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
     })
@@ -181,6 +185,7 @@ def scrape_all(keywords: list[str], max_total: int,
                fetch_descriptions: bool) -> list[dict]:
     """Scrape across multiple keywords with global deduplication."""
     session = new_session()
+    warm_up(session)
     seen_ids: set[str] = set()
     all_jobs: list[dict] = []
 
