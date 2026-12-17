@@ -24,6 +24,11 @@ BACKOFFS = (30, 60, 120)
 # waits; worst case ~3 min for one request.
 PROXY_BACKOFFS = (2, 2, 3, 3, 5, 5, 5, 10, 10, 10, 15, 15, 20, 20, 30, 30)
 
+# Default pause range in seconds between requests. The long one protects a
+# single IP from being blocked; behind the rotating proxy it only cost time.
+DELAYS = (8.0, 15.0)
+PROXY_DELAYS = (1.0, 3.0)
+
 
 @contextmanager
 def worker_lock(root=STATE):
@@ -139,8 +144,15 @@ class PacedSession:
     def get(self, url, params=None):
         backoffs = PROXY_BACKOFFS if self.proxied else BACKOFFS
         for attempt in range(len(backoffs) + 1):
-            base = random.uniform(*self.delays) * (1 if params is not None else 0.5)
-            time.sleep(max(self.until - time.time(), base * self.factor))
+            base = random.uniform(*self.delays)
+            if self.proxied:
+                # A retry goes out on a new IP: only its short cooldown applies.
+                wait = base if attempt == 0 else max(0, self.until - time.time())
+            else:
+                if params is None:
+                    base *= 0.5
+                wait = max(self.until - time.time(), base * self.factor)
+            time.sleep(wait)
             try:
                 response = self.session.get(url, params=params, timeout=30)
             except RequestException:
