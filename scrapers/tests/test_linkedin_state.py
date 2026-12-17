@@ -55,6 +55,17 @@ class LinkedInTests(unittest.TestCase):
             state.PacedSession(self.client, (0, 0), Path(".")).get("test", {})
         self.assertEqual(self.client.get.call_count, 17)
 
+    def test_proxy_pauses(self):
+        self.client.proxies = {"https": "http://proxy"}
+        self.enterContext(patch.object(state.PacedSession, "_rotate"))
+        with patch.object(state.time, "time", return_value=1000):
+            self.client.get.side_effect = [response(429), response(), response()]
+            session = state.PacedSession(self.client, (10, 10), Path("."))
+            session.get("search", {})
+            session.get("detail")
+        # Full pause before a new request, only the cooldown before a retry.
+        self.assertEqual([c.args[0] for c in self.sleep.call_args_list], [10, 2, 10])
+
     def test_cache(self):
         root = Path(".")
         cache = state.Checkpoint(root, [], 24)

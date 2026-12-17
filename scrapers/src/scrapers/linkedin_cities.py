@@ -21,7 +21,9 @@ from bs4 import BeautifulSoup
 
 from ._cities import COUNTRYWIDE, KEYWORDS, SEARCH_DISTANCE_MILES, TARGET_CITIES
 from ._progress import ProgressLog
-from ._linkedin_state import STATE, Checkpoint, PacedSession, worker_lock, write_json
+from ._linkedin_state import (
+    DELAYS, PROXY_DELAYS, STATE, Checkpoint, PacedSession, worker_lock, write_json,
+)
 
 
 SEARCH_URL = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
@@ -366,12 +368,12 @@ def main():
         help="Output directory (default: data/raw)",
     )
     parser.add_argument(
-        "--delay-min", type=float, default=8.0,
-        help="Min delay between requests (default: 8.0)",
+        "--delay-min", type=float, default=None,
+        help="Min delay between requests (default: 8, or 1 behind the proxy)",
     )
     parser.add_argument(
-        "--delay-max", type=float, default=15.0,
-        help="Max delay between requests (default: 15.0)",
+        "--delay-max", type=float, default=None,
+        help="Max delay between requests (default: 15, or 3 behind the proxy)",
     )
     parser.add_argument(
         "--no-descriptions", action="store_true",
@@ -392,8 +394,15 @@ def main():
     )
     parser.add_argument("--cache-hours", type=int, default=168, help="Description lifetime (0 disables reuse)")
     args = parser.parse_args()
+    proxied = bool(os.environ.get("LINKEDIN_PROXY_URL", "").strip())
+    default_min, default_max = PROXY_DELAYS if proxied else DELAYS
+    if args.delay_min is None:
+        args.delay_min = default_min
+    if args.delay_max is None:
+        args.delay_max = max(default_max, args.delay_min)
     if args.cache_hours < 0 or not 0 <= args.delay_min <= args.delay_max:
         parser.error("Invalid cache lifetime or delay range")
+    print(f"Proxy: {'on' if proxied else 'off'}, pause {args.delay_min:g}-{args.delay_max:g}s")
     with worker_lock(), new_session() as client:
         run(args, PacedSession(client, (args.delay_min, args.delay_max)))
 
