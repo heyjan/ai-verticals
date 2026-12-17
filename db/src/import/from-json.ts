@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { eq, sql } from 'drizzle-orm'
 
 import { db, pg } from '../client.ts'
-import { jobSalaries, jobs, SALARY_KINDS, type SalaryKind } from '../schema.ts'
+import { jobSalaries, jobSearchHits, jobs, SALARY_KINDS, type SalaryKind } from '../schema.ts'
 
 const JSON_PATH = process.env.IMPORT_FILE ?? '/app/data/processed/merged-latest.json'
 const BATCH = 500
@@ -25,6 +25,14 @@ interface RawJob {
   sector?: string
   url?: string
   category?: string
+  search_hits?: SearchHit[]
+}
+
+// One scraper search that returned the job (see scrapers/linkedin_cities).
+interface SearchHit {
+  source?: string
+  keyword?: string
+  city?: string
 }
 
 // Structured salary attached by the scrapers (see scrapers/merge.py). Only
@@ -54,6 +62,8 @@ interface MergeDirective {
   contract_type?: string
   sector?: string
   location?: string
+  // resolve_db emits '' when the merged record carried no hits.
+  search_hits?: SearchHit[] | ''
 }
 
 // The importer reads either the legacy flat array of jobs, or the resolved
@@ -134,6 +144,37 @@ async function upsertSalaries(rows: NonNullable<ReturnType<typeof salaryRow>>[])
         setWhere: sql`excluded.kind IN ('employer', 'estimate') OR ${jobSalaries.kind} = 'unknown'`,
       })
       .returning({ jobId: jobSalaries.jobId })
+    n += res.length
+  }
+  return n
+}
+
+function searchHitRows(jobId: number, hits: SearchHit[] | '' | undefined) {
+  if (!Array.isArray(hits)) return []
+  return hits
+    .filter((h) => h.source && h.keyword && h.city)
+    .map((h) => ({ jobId, source: h.source!, keyword: h.keyword!, city: h.city! }))
+}
+
+// One row per (job, source, keyword, city). A hit seen again in a later run
+// bumps times_seen and last_seen_at. Deduped first: Postgres refuses to update
+// the same row twice in one INSERT ... ON CONFLICT (a new row and a merge can
+// both land on one job).
+async function upsertSearchHits(rows: ReturnType<typeof searchHitRows>): Promise<number> {
+  const unique = [...new Map(rows.map((r) => [`${r.jobId}\u0000${r.source}\u0000${r.keyword}\u0000${r.city}`, r])).values()]
+  let n = 0
+  for (const batch of chunk(unique, BATCH)) {
+    const res = await db
+      .insert(jobSearchHits)
+      .values(batch)
+      .onConflictDoUpdate({
+        target: [jobSearchHits.jobId, jobSearchHits.source, jobSearchHits.keyword, jobSearchHits.city],
+        set: {
+          timesSeen: sql`${jobSearchHits.timesSeen} + 1`,
+          lastSeenAt: sql`now()`,
+        },
+      })
+      .returning({ jobId: jobSearchHits.jobId })
     n += res.length
   }
   return n
@@ -269,7 +310,16 @@ async function main(): Promise<void> {
   const salaryByJob = new Map(salaryRows.map((r) => [r.jobId, r]))
   const salaries = await upsertSalaries([...salaryByJob.values()])
 
-  console.log(`[import] done. inserted=${inserted} updated=${updated} folded=${folded} salaries=${salaries}`)
+  const hitRows = [
+    ...rawNew.flatMap((r) => {
+      const id = jobIdByKey.get(`${r.source}\u0000${r.source_id}`)
+      return id === undefined ? [] : searchHitRows(id, r.search_hits)
+    }),
+    ...merges.flatMap((m) => searchHitRows(m.id, m.search_hits)),
+  ]
+  const hits = await upsertSearchHits(hitRows)
+
+  console.log(`[import] done. inserted=${inserted} updated=${updated} folded=${folded} salaries=${salaries} search_hits=${hits}`)
 }
 
 main()
