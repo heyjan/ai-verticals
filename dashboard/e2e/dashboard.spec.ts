@@ -110,46 +110,21 @@ test.describe('Dashboard visual checks', () => {
     await page.screenshot({ path: 'e2e/screenshots/05-footer.png', fullPage: true })
   })
 
-  test('3D viewport renders canvas', async ({ page }) => {
-    await page.goto(BASE, { waitUntil: 'networkidle' })
-    await page.waitForTimeout(3000)
-
-    const canvas = page.locator('canvas')
-    await expect(canvas).toBeVisible()
-
-    const viewport = page.locator('.dash-viewport')
-    const box = await viewport.boundingBox()
-    if (box) {
-      await page.screenshot({
-        path: 'e2e/screenshots/06-viewport.png',
-        clip: { x: box.x, y: box.y, width: box.width, height: box.height },
-      })
-    }
-  })
-
-  test('3D map bars respond to hover', async ({ page }) => {
-    await page.goto(BASE, { waitUntil: 'networkidle' })
-    await page.waitForTimeout(4000)
-
-    const canvas = page.locator('canvas')
-    const box = await canvas.boundingBox()
-    if (!box) {
-      test.skip(true, 'Canvas not found')
-      return
-    }
-
-    let tooltipFound = false
-    const tooltip = page.locator('.tooltip-panel')
-
-    for (let y = 0.3; y <= 0.7 && !tooltipFound; y += 0.02) {
-      for (let x = 0.3; x <= 0.7 && !tooltipFound; x += 0.02) {
-        await page.mouse.move(box.x + box.width * x, box.y + box.height * y)
-        await page.waitForTimeout(20)
-        tooltipFound = await tooltip.isVisible().catch(() => false)
-      }
-    }
-
-    expect(tooltipFound).toBe(true)
-    await page.screenshot({ path: 'e2e/screenshots/07-tooltip-visible.png', fullPage: false })
+  test('map shows the selected city and its live job count', async ({ page }) => {
+    await page.goto(BASE)
+    await page.waitForFunction(() => '__vue_app__' in (document.querySelector('#__nuxt') ?? {}))
+    await page.getByRole('button', { name: 'map', exact: true }).click()
+    const panel = page.getByRole('complementary', { name: 'City statistics' })
+    const topCity = panel.getByRole('button').first()
+    const count = await topCity.locator('b').innerText()
+    const city = await page.locator('[data-city]').first().getAttribute('data-city')
+    const response = page.waitForResponse(r => r.url().includes('/api/stats/city-detail?'))
+    await topCity.click()
+    const detail = await response
+    expect(detail.ok()).toBe(true)
+    expect(new URL(detail.url()).searchParams.get('city')).toBe(city)
+    await expect(panel.getByRole('heading')).toHaveText(city ?? '', { ignoreCase: true })
+    await expect(panel).toContainText(count + ' active job')
+    await expect(panel).toContainText(/Median range|No qualifying/i)
   })
 })

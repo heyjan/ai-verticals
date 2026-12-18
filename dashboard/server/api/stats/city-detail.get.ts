@@ -5,14 +5,15 @@
  */
 
 import { jobSalaries, jobs } from '@ai-job-classifier/db'
-import { and, eq, isNotNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 
+import { cityNames } from '../../utils/cityNames'
 import { db } from '../../utils/db'
 import { isShownSalary } from '../../utils/salary'
 
 export default defineEventHandler(async (event) => {
   const query = getQuery(event)
-  const city = (query.city as string || '').trim()
+  const city = typeof query.city === 'string' ? query.city.trim() : ''
   if (!city) return { error: 'city parameter required' }
 
   const rows = await db
@@ -34,7 +35,7 @@ export default defineEventHandler(async (event) => {
     .where(
       and(
         eq(jobs.active, true),
-        sql`lower(${jobs.city}) = lower(${city})`,
+        inArray(sql`lower(trim(${jobs.city}))`, cityNames(city)),
         isShownSalary,
         eq(jobSalaries.currency, 'EUR'),
         isNotNull(jobSalaries.minAmount),
@@ -82,7 +83,9 @@ export default defineEventHandler(async (event) => {
   const median = (arr: number[]) => {
     const sorted = [...arr].sort((a, b) => a - b)
     const mid = Math.floor(sorted.length / 2)
-    return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+    const upper = sorted[mid]
+    if (upper === undefined) throw new Error('Expected non-empty salary sample')
+    return sorted.length % 2 ? upper : ((sorted[mid - 1] ?? upper) + upper) / 2
   }
 
   return {

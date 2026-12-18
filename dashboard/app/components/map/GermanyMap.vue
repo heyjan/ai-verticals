@@ -1,216 +1,231 @@
 <script setup lang="ts">
-import { ref, computed, watchEffect } from 'vue'
-import * as THREE from 'three'
-import germanyGeoJson from '~/assets/geo/germany.json'
+import germany from '~/assets/geo/germany.json'
 
-interface CityDatum {
+interface City {
   city: string
   count: number
   lat: number
   lon: number
 }
+const props = defineProps<{ cityData: City[], pending: boolean }>()
+const selected = ref<City | null>(null)
+const hovered = ref<City | null>(null)
+const panel = ref<HTMLElement>()
+watch(selected, () => panel.value?.scrollTo(0, 0))
 
-const props = defineProps<{
-  cityData: CityDatum[]
-}>()
+const stage = ref<SVGSVGElement>()
+const width = ref(0)
+const height = ref(0)
+const rotation = ref(0)
+const tilt = ref(0.52)
+const zoom = ref(1)
+const offset = reactive({ x: 0, y: 0 })
+const total = computed(() => props.cityData.reduce((sum, c) => sum + c.count, 0))
+const peak = computed(() => Math.max(1, ...props.cityData.map(c => c.count)))
 
-const emit = defineEmits<{
-  (e: 'hover', payload: { city: string; count: number; screenX: number; screenY: number } | null): void
-  (e: 'select', city: string): void
-}>()
-
-function project(lat: number, lon: number): [number, number] {
-  const x = ((lon - 10.45) / 9.17) * 10
-  const z = ((lat - 51.16) / 7.79) * -10
-  return [x, z]
-}
-
-function getRings(): number[][][] {
-  const geom = germanyGeoJson.features[0].geometry
-  if (geom.type === 'MultiPolygon') {
-    return (geom.coordinates as number[][][][]).map(poly => poly[0])
-  }
-  return [(geom.coordinates as number[][][])[0]]
-}
-
-const outlineMaterial = new THREE.LineBasicMaterial({
-  color: 0x111111,
-  opacity: 0.6,
-  transparent: true,
+onMounted(() => {
+  const observer = new ResizeObserver(([entry]) => {
+    if (!entry) return
+    width.value = entry.contentRect.width
+    height.value = entry.contentRect.height
+  })
+  if (stage.value) observer.observe(stage.value)
+  onBeforeUnmount(() => observer.disconnect())
 })
 
-const outlineGroup = computed(() => {
-  const group = new THREE.Group()
-  for (const ring of getRings()) {
-    const points = ring.map(([lon, lat]) => {
-      const [x, z] = project(lat, lon)
-      return new THREE.Vector3(x, 0, z)
-    })
-    const geom = new THREE.BufferGeometry().setFromPoints(points)
-    const line = new THREE.LineLoop(geom, outlineMaterial)
-    group.add(line)
-  }
-  return group
-})
+// Local equirectangular projection, corrected for longitude at 51° north.
+const x = (lon: number) => (lon - 10.45) * 0.63
+const y = (lat: number) => 51.16 - lat
+const outline = germany.features.flatMap(feature => feature.geometry.coordinates.map(([ring]) => {
+  if (!ring) return ''
+  const points = ring.map(([lon, lat]) => {
+    if (lon === undefined || lat === undefined) throw new Error('Invalid map coordinate')
+    return `${x(lon).toFixed(4)},${y(lat).toFixed(4)}`
+  })
+  return 'M' + points.join('L') + 'Z'
+})).join('')
 
-const fillGeometry = computed(() => {
-  const shapes: THREE.Shape[] = []
-  for (const ring of getRings()) {
-    const shape = new THREE.Shape()
-    const first = project(ring[0][1], ring[0][0])
-    shape.moveTo(first[0], -first[1])
-    for (let i = 1; i < ring.length; i++) {
-      const [x, z] = project(ring[i][1], ring[i][0])
-      shape.lineTo(x, -z)
+// Share a single orthographic transform between the ground and the pins.
+const plane = computed<[number, number, number, number, number, number]>(() => {
+  const scale = Math.min(width.value / 6.8, height.value / 8.3) * zoom.value
+  const cos = scale * Math.cos(rotation.value)
+  const sin = scale * Math.sin(rotation.value)
+  const pitch = Math.cos(tilt.value)
+  return [cos, sin * pitch, -sin, cos * pitch, width.value / 2 + offset.x, height.value * 0.50 + offset.y]
+})
+const pins = computed(() => {
+  const [a, b, c, d, tx, ty] = plane.value
+  return props.cityData.map(city => {
+    const px = x(city.lon), py = y(city.lat)
+    const base = b * px + d * py + ty
+    const rise = 4 + Math.sin(tilt.value) * height.value * 0.32 * city.count / peak.value
+    return { city, cx: a * px + c * py + tx, base, top: base - rise }
+  })
+})
+const active = computed(() => hovered.value ?? selected.value)
+const activePin = computed(() => pins.value.find(p => p.city.city === active.value?.city))
+
+// Keep labels out of neighbouring markers and each other's way.
+const labels = computed(() => {
+  const placed: { name: string, left: number, top: number, size: number }[] = []
+  for (const p of pins.value.slice(0, 8)) {
+    const size = p.city.city.length * 7 + 10
+    const top = p.top - 9
+    for (const left of [p.cx + 9, p.cx - size - 9]) {
+      if (left < 0 || left + size > width.value || top < 0) continue
+      if (pins.value.some(q => q.cx > left - 6 && q.cx < left + size + 6 && q.base > top - 5 && q.top < top + 23)) continue
+      if (placed.some(l => Math.abs(l.top - top) < 20 && l.left < left + size && left < l.left + l.size)) continue
+      placed.push({ name: p.city.city, left, top, size })
+      break
     }
-    shape.closePath()
-    shapes.push(shape)
   }
-  return new THREE.ShapeGeometry(shapes)
+  return placed
 })
 
-const maxCount = computed(() => {
-  if (props.cityData.length === 0) return 1
-  return Math.max(...props.cityData.map(d => d.count))
-})
-
-function barHeight(count: number): number {
-  return (count / maxCount.value) * 5 + 0.1
-}
-
-const cityPositions = computed(() =>
-  props.cityData.map(city => {
-    const [x, z] = project(city.lat, city.lon)
-    const h = barHeight(city.count)
-    return { city, x, z, height: h }
-  }),
-)
-
-const hoveredCity = ref<string | null>(null)
-
-function getScreenCoords(event: any): { x: number; y: number } {
-  const native = event?.nativeEvent ?? event
-  return { x: native?.clientX ?? 0, y: native?.clientY ?? 0 }
-}
-
-function onBarPointerEnter(city: CityDatum, event: any) {
-  hoveredCity.value = city.city
-  const { x, y } = getScreenCoords(event)
-  emit('hover', { city: city.city, count: city.count, screenX: x, screenY: y })
-}
-
-function onBarPointerMove(city: CityDatum, event: any) {
-  if (hoveredCity.value === city.city) {
-    const { x, y } = getScreenCoords(event)
-    emit('hover', { city: city.city, count: city.count, screenX: x, screenY: y })
+function hit(event: PointerEvent) {
+  if (!stage.value) return null
+  const rect = stage.value.getBoundingClientRect()
+  const px = event.clientX - rect.left, py = event.clientY - rect.top
+  let best = event.pointerType === 'touch' ? 18 : 10
+  let match: City | null = null
+  for (const pin of pins.value) {
+    const dx = px - pin.cx
+    const cap = Math.hypot(dx, py - pin.top)
+    const stem = Math.hypot(dx, Math.max(pin.top - py, 0, py - pin.base))
+    const distance = Math.min(cap, stem + 2)
+    if (distance < best) {
+      match = pin.city
+      best = distance
+    }
   }
+  const label = labels.value.find(l => px >= l.left && px <= l.left + l.size && py >= l.top && py <= l.top + 18)
+  return label ? props.cityData.find(c => c.city === label.name) ?? null : match
 }
 
-function onBarPointerLeave() {
-  hoveredCity.value = null
-  emit('hover', null)
+const drag = ref<{ start: PointerEvent, moved: boolean } | null>(null)
+function down(event: PointerEvent) {
+  if (!event.isPrimary || event.button !== 0) return
+  stage.value?.setPointerCapture(event.pointerId)
+  drag.value = { start: event, moved: false }
 }
-
-function onBarClick(city: CityDatum) {
-  emit('select', city.city)
-}
-
-const outlineRef = ref<any>(null)
-const fillRef = ref<any>(null)
-
-watchEffect(() => {
-  const outline = outlineRef.value
-  if (outline) {
-    outline.raycast = () => {}
-    outline.pointerEvents = 'none'
-    outline.traverse((child: any) => {
-      child.raycast = () => {}
-      child.pointerEvents = 'none'
-    })
+function move(event: PointerEvent) {
+  if (!event.isPrimary) return
+  if (!drag.value) {
+    hovered.value = hit(event)
+    return
   }
-})
-
-watchEffect(() => {
-  const fill = fillRef.value
-  if (fill) {
-    fill.raycast = () => {}
-    fill.pointerEvents = 'none'
+  const { start } = drag.value
+  if (!drag.value.moved && Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < 5) return
+  drag.value.moved = true
+  hovered.value = null
+  if (zoom.value > 1 || start.shiftKey) {
+    offset.x += event.clientX - start.clientX
+    offset.y += event.clientY - start.clientY
+  } else {
+    rotation.value += (event.clientX - start.clientX) * 0.008
+    tilt.value = Math.max(0, Math.min(1.2, tilt.value + (event.clientY - start.clientY) * 0.006))
   }
-})
+  drag.value.start = event
+}
+function up(event: PointerEvent) {
+  if (!event.isPrimary || !drag.value) return
+  if (!drag.value.moved) {
+    const city = hit(event)
+    selected.value = city?.city === selected.value?.city ? null : city
+  }
+  drag.value = null
+  hovered.value = null
+}
+function magnify(factor: number, px = 0, py = 0) {
+  const next = Math.min(6, Math.max(1, zoom.value * factor))
+  offset.x = next === 1 ? 0 : px + (offset.x - px) * next / zoom.value
+  offset.y = next === 1 ? 0 : py + (offset.y - py) * next / zoom.value
+  zoom.value = next
+  hovered.value = null
+}
+function reset() {
+  magnify(0)
+  rotation.value = 0
+  tilt.value = 0.52
+}
 </script>
 
 <template>
-  <TresGroup>
-    <primitive ref="outlineRef" :object="outlineGroup" />
-
-    <TresMesh
-      ref="fillRef"
-      :rotation="[-Math.PI / 2, 0, 0]"
-      :position="[0, -0.005, 0]"
-      :geometry="fillGeometry"
-    >
-      <TresMeshBasicMaterial
-        color="#e8e8e8"
-        :opacity="0.5"
-        :transparent="true"
-        :side="2"
-        :depth-write="false"
-      />
-    </TresMesh>
-
-    <TresGroup
-      v-for="cp in cityPositions"
-      :key="cp.city.city"
-    >
-      <!-- Invisible hit area: a fixed tall column centred on the city dot.
-           Independent of bar height so short bars are just as clickable as
-           tall ones, and aiming above/below the wireframe still registers.
-           Width kept narrow (0.5) so closely-spaced cities like
-           Berlin/Potsdam don't share a hit-box; total y-range 0 → 6 covers
-           every bar (barHeight() caps at ~5.1). -->
-      <TresMesh
-        :position="[cp.x, 3, cp.z]"
-        :pointer-events="'auto'"
-        @pointerenter="(e: any) => onBarPointerEnter(cp.city, e)"
-        @pointermove="(e: any) => onBarPointerMove(cp.city, e)"
-        @pointerleave="onBarPointerLeave"
-        @click="() => onBarClick(cp.city)"
-      >
-        <TresBoxGeometry :args="[0.5, 6, 0.5]" />
-        <TresMeshBasicMaterial :opacity="0" :transparent="true" :depth-write="false" />
-      </TresMesh>
-
-      <!-- Visible wireframe bar -->
-      <TresMesh :position="[cp.x, cp.height / 2, cp.z]">
-        <TresBoxGeometry :args="[0.2, cp.height, 0.2]" />
-        <TresMeshBasicMaterial
-          :color="hoveredCity === cp.city.city ? '#0055ff' : '#111111'"
-          :wireframe="true"
-        />
-      </TresMesh>
-
-      <!-- Visible solid inner bar -->
-      <TresMesh :position="[cp.x, cp.height / 2, cp.z]">
-        <TresBoxGeometry :args="[0.08, cp.height, 0.08]" />
-        <TresMeshBasicMaterial
-          :color="hoveredCity === cp.city.city ? '#0055ff' : '#333333'"
-          :opacity="hoveredCity === cp.city.city ? 0.8 : 0.4"
-          :transparent="true"
-        />
-      </TresMesh>
-
-      <TresMesh
-        :position="[cp.x, 0.01, cp.z]"
-        :rotation="[-Math.PI / 2, 0, 0]"
-      >
-        <TresCircleGeometry :args="[0.15, 6]" />
-        <TresMeshBasicMaterial
-          color="#111111"
-          :opacity="0.15"
-          :transparent="true"
-          :depth-write="false"
-        />
-      </TresMesh>
-    </TresGroup>
-  </TresGroup>
+  <div class="city-map absolute inset-0 font-mono" @keydown.esc="selected = null">
+    <h2 class="absolute left-4 top-4 uppercase text-[10px] tracking-widest text-ink-light">DE · Jobs</h2>
+    <div class="relative min-h-0 min-w-0 overflow-hidden">
+      <svg ref="stage" class="absolute inset-0 size-full touch-none select-none" aria-label="Job distribution in Germany"
+        :style="{ cursor: drag?.moved ? 'grabbing' : hovered ? 'pointer' : 'grab' }"
+        @pointerdown="down" @pointermove="move" @pointerup="up" @pointercancel="drag = null; hovered = null"
+        @pointerleave="hovered = null" @wheel.prevent="magnify(Math.exp(-$event.deltaY * 0.002), $event.offsetX - width / 2, $event.offsetY - height * 0.50)">
+        <defs>
+          <path id="de-land" :d="outline" vector-effect="non-scaling-stroke" />
+          <pattern id="de-grid" width="0.63" height="1" patternUnits="userSpaceOnUse">
+            <path d="M0 .99V0H.63" fill="none" stroke="#cbdad9" stroke-width=".014" />
+          </pattern>
+        </defs>
+        <g pointer-events="none">
+          <g :transform="`matrix(${plane.join(' ')})`">
+            <use href="#de-land" fill="#e5efee" stroke="#789694" stroke-width="1.2" />
+            <use href="#de-land" fill="url(#de-grid)" />
+          </g>
+          <g v-for="p in pins" :key="p.city.city" :color="active?.city === p.city.city ? 'var(--color-accent)' : '#146268'">
+            <ellipse :cx="p.cx" :cy="p.base" rx="6" ry="3" fill="currentColor" opacity=".22" />
+            <line :x1="p.cx" :x2="p.cx" :y1="p.base" :y2="p.top" stroke="currentColor" stroke-width="3" />
+            <circle :data-city="p.city.city" :cx="p.cx" :cy="p.top" r="4.5" fill="currentColor" stroke="white" stroke-width="1.5" />
+          </g>
+          <g v-for="label in labels" :key="label.name" :transform="`translate(${label.left} ${label.top})`">
+            <text x="4" y="13" font-size="11" fill="#183638" stroke="#f9fcfb" stroke-width="3" paint-order="stroke" class="capitalize">{{ label.name }}</text>
+          </g>
+          <circle v-if="activePin" :cx="activePin.cx" :cy="activePin.top" r="8" fill="none" stroke="var(--color-accent)" stroke-width="2" />
+        </g>
+      </svg>
+      <div v-if="hovered && activePin" role="tooltip" class="absolute pointer-events-none max-w-48 bg-ink text-white py-2 px-3 text-xs capitalize"
+        :style="{ left: `${Math.max(4, Math.min(width - 180, activePin.cx - 65))}px`, top: `${activePin.top < 48 ? activePin.base + 12 : activePin.top - 47}px` }">
+        {{ hovered.city }} · {{ hovered.count }} {{ hovered.count === 1 ? 'job' : 'jobs' }}
+      </div>
+      <div class="controls absolute bottom-3 left-3 flex bg-white">
+        <button aria-label="Zoom out" @click="magnify(0.7)">−</button>
+        <button aria-label="Zoom in" @click="magnify(1.5)">+</button>
+        <button aria-label="Reset map" @click="reset">↺</button>
+      </div>
+      <p class="absolute bottom-5 right-3 text-[10px] text-ink-light pointer-events-none">Drag to {{ zoom > 1 ? 'pan' : 'rotate' }}</p>
+    </div>
+    <aside ref="panel" class="bg-white min-h-0 overflow-y-auto p-4 text-xs" aria-label="City statistics">
+      <select v-model="selected" aria-label="Choose city" class="w-full border border-ink-ghost p-2 capitalize bg-white mb-4">
+        <option :value="null">All mapped cities</option>
+        <option v-for="city in cityData" :key="city.city" :value="city">{{ city.city }} · {{ city.count }}</option>
+      </select>
+      <CityStats v-if="selected" :key="selected.city" :city="selected.city" :count="selected.count" @close="selected = null" />
+      <template v-else>
+        <h3 class="text-xl font-semibold">{{ total.toLocaleString('en-US') }} jobs</h3>
+        <p class="text-ink-light my-2">{{ pending ? 'Loading cities…' : `${cityData.length} cities · Germany` }}</p>
+        <p class="mb-3 text-ink-light text-[11px]">Bar height shows active jobs. Select a city for salary details.</p>
+        <button v-for="city in cityData" :key="city.city" class="rank relative flex justify-between w-full py-2.5 capitalize cursor-pointer"
+          :class="{ 'text-accent': active?.city === city.city }" @mouseenter="hovered = city" @mouseleave="hovered = null"
+          @click="selected = city; hovered = null">
+          {{ city.city }} <b>{{ city.count }}</b>
+          <span class="absolute bottom-0 h-0.5 bg-current" :style="{ width: `${100 * city.count / peak}%` }" />
+        </button>
+      </template>
+    </aside>
+  </div>
 </template>
+
+<style scoped>
+.city-map {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(244px, 31%, 310px);
+  padding-top: 44px;
+  background: radial-gradient(#dce4e4 0.8px, transparent 1px) 0 0 / 16px 16px, #fafcfc;
+}
+aside { border: 1px solid #dce4e4; margin: 0 10px 10px 0; scrollbar-width: thin; }
+.rank { border-bottom: 1px solid #edf2f2; color: #146268; }
+.rank.text-accent, .rank:hover { color: var(--color-accent); }
+.controls button { border: 1px solid #ccd6d6; width: 32px; height: 32px; cursor: pointer; }
+.controls button:hover { background: #e5efee; }
+@container (max-width: 650px) {
+  .city-map { grid-template-columns: 1fr; grid-template-rows: 56% 44%; }
+  aside { margin-left: 10px; }
+}
+</style>
