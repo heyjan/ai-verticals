@@ -13,6 +13,7 @@ Usage:
 import json
 import os
 import argparse
+import random
 from pathlib import Path
 from datetime import datetime
 
@@ -22,7 +23,8 @@ from bs4 import BeautifulSoup
 from ._cities import COUNTRYWIDE, KEYWORDS, SEARCH_DISTANCE_MILES, TARGET_CITIES
 from ._progress import ProgressLog
 from ._linkedin_state import (
-    DELAYS, PROXY_DELAYS, STATE, Checkpoint, PacedSession, worker_lock, write_json,
+    ACCEPT_LANGUAGE, DELAYS, IMPERSONATIONS, PROXY_DELAYS, STATE, Checkpoint, PacedSession, worker_lock,
+    write_json,
 )
 
 
@@ -45,19 +47,22 @@ TIME_WINDOWS: dict[str, str | None] = {
 DEFAULT_SINCE = "week"
 
 
-def new_session() -> curl_requests.Session:
-    session = curl_requests.Session(impersonate="chrome")
-    session.headers.update({
-        "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
-    })
-    # LINKEDIN_PROXY_URL (from .env): the guest API rate-limits this server's
-    # datacenter IP hard (thousands of 429s per run, 30-55h runtimes). A
-    # rotating residential proxy spreads requests over many exit IPs.
-    # Empty/unset -> direct.
+def new_session():
+    """Proxied curl_cffi session, or curl_cffi plus a real browser when direct.
+
+    LINKEDIN_PROXY_URL (from .env) is a rotating residential proxy that spreads
+    requests over many exit IPs. Empty/unset -> direct, from this machine's IP.
+    """
     proxy_url = os.environ.get("LINKEDIN_PROXY_URL", "").strip()
-    if proxy_url:
-        session.trust_env = False
-        session.proxies = {"http": proxy_url, "https": proxy_url}
+    if not proxy_url:
+        from ._linkedin_browser import LocalSession
+
+        return LocalSession()
+    browser = random.choice(IMPERSONATIONS)
+    print(f"Browser profile: {browser}", flush=True)
+    session = curl_requests.Session(impersonate=browser, trust_env=False)
+    session.headers["Accept-Language"] = ACCEPT_LANGUAGE
+    session.proxies = {"http": proxy_url, "https": proxy_url}
     return session
 
 
@@ -369,11 +374,11 @@ def main():
     )
     parser.add_argument(
         "--delay-min", type=float, default=None,
-        help="Min delay between requests (default: 8, or 1 behind the proxy)",
+        help="Min delay between requests (default: 15, or 1 behind the proxy)",
     )
     parser.add_argument(
         "--delay-max", type=float, default=None,
-        help="Max delay between requests (default: 15, or 3 behind the proxy)",
+        help="Max delay between requests (default: 30, or 3 behind the proxy)",
     )
     parser.add_argument(
         "--no-descriptions", action="store_true",
@@ -476,7 +481,11 @@ def run(args, session: PacedSession):
 
     progress.finished({"jobs": len(all_jobs), "cities": len(cities),
                        "cache_hits": checkpoint.hits, "replayed": checkpoint.replayed,
-                       "throttled": session.throttled})
+                       "throttled": session.throttled,
+                       "reconnects": session.reconnects,
+                       "checks": getattr(session.session, "checks", 0),
+                       "checks_passed": getattr(session.session, "passed", 0),
+                       "browsers": session.browser_stats})
     checkpoint.finish()
 
 

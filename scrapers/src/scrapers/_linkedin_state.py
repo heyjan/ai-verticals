@@ -15,7 +15,10 @@ from curl_cffi.requests.exceptions import RequestException
 
 STATE = Path("data/raw/.linkedin")
 STALE_RUN_DAYS = 3
-BACKOFFS = (30, 60, 120)
+HOME_URL = "https://www.linkedin.com/"
+ACCEPT_LANGUAGE = "de-DE,de;q=0.9,en;q=0.8"
+# Direct connection: one IP, one identity for the whole run, so wait it out.
+BACKOFFS = (60, 120, 300, 600)
 # Behind a rotating proxy a 429 is answered by switching exit IP (fresh
 # session), so the retry needs only a short pause and pacing is left alone.
 # 16 retries: many of the proxy's residential IPs are throttled too, and with
@@ -24,10 +27,25 @@ BACKOFFS = (30, 60, 120)
 # waits; worst case ~3 min for one request.
 PROXY_BACKOFFS = (2, 2, 3, 3, 5, 5, 5, 10, 10, 10, 15, 15, 20, 20, 30, 30)
 
-# Default pause range in seconds between requests. The long one protects a
-# single IP from being blocked; behind the rotating proxy it only cost time.
-DELAYS = (8.0, 15.0)
+# Default pause range in seconds between requests (half for job details on the
+# direct connection). The long one protects a single IP from being blocked;
+# behind the rotating proxy it only cost time.
+DELAYS = (15.0, 30.0)
 PROXY_DELAYS = (1.0, 3.0)
+
+# Behind the proxy IP, cookies and browser belong together: they stay fixed
+# for one session and are replaced together after a 429 or at these limits.
+SESSION_SECONDS = 15 * 60
+SESSION_REQUESTS = 30
+
+# Browser profiles, one picked at random per session behind the proxy (the
+# direct connection mirrors its real browser instead). Only curl_cffi's built-in
+# profiles, captured from real browsers: TLS, HTTP/2 and headers belong
+# together, and an invented combination is easier to spot than a common one.
+# Keep to the last versions of each browser; review when upgrading curl_cffi.
+IMPERSONATIONS = (
+    "chrome154", "chrome152", "safari270", "safari2601", "firefox160", "firefox155",
+)
 
 
 @contextmanager
@@ -117,6 +135,24 @@ def retry_seconds(value):
             return 0
 
 
+def warm_up(session):
+    """Visit the homepage once so later requests carry LinkedIn's guest cookies.
+
+    Direct connection only. Behind the rotating proxy a session lasts until the
+    next 429, so this would load the homepage thousands of times per run over
+    metered traffic. Best effort: a failed visit never stops the job.
+    """
+    if getattr(session, "proxies", None):
+        return
+    try:
+        status = session.get(HOME_URL, timeout=15).status_code
+    except RequestException as e:
+        print(f"Warm-up failed ({type(e).__name__}), continuing without cookies", flush=True)
+        return
+    print(f"Warm-up: HTTP {status}, {len(session.cookies)} cookies", flush=True)
+    time.sleep(random.uniform(2, 5))
+
+
 class PacedSession:
     """One cooldown shared by search and detail requests, including restarts."""
 
@@ -128,18 +164,53 @@ class PacedSession:
         self.until = 0
         self.throttled = 0
         self.proxied = bool(getattr(session, "proxies", None))
+        # Per browser: requests and 429s, and the same for the first request
+        # of a session (the fair comparison, since it has no history).
+        self.browser = getattr(session, "impersonate", None) or "unknown"
+        self.browser_stats = {}
+        self.reconnects = 0
+        self._begin()
         if self.path.exists() and not self.proxied:
             self.factor, self.until = json.loads(self.path.read_text())
 
+    def _begin(self):
+        self.fresh = True
+        self.started = time.time()
+        self.requests = 0
+        self.port = None
+
+    def _expired(self):
+        return (self.requests >= SESSION_REQUESTS
+                or time.time() - self.started >= SESSION_SECONDS)
+
+    def _reconnected(self, response):
+        """True if curl silently opened a new connection, i.e. the proxy gave
+        the same cookies a new exit IP. Visible as a changed local port."""
+        port, self.port = self.port, getattr(response, "local_port", None)
+        return None not in (port, self.port) and port != self.port
+
     def _rotate(self):
-        """New session = new connection to the proxy = new exit IP. One session
-        keeps its proxy connection alive, which pins the IP that got throttled."""
+        """New session = new connection to the proxy = new exit IP, no cookies
+        and a random browser. One session keeps its proxy connection alive,
+        which pins the IP that got throttled."""
         old = self.session
+        self.browser = random.choice(IMPERSONATIONS)
+        self._begin()
         self.session = curl_requests.Session(
-            impersonate=getattr(old, "impersonate", None) or "chrome",
+            impersonate=self.browser,
             headers=dict(old.headers), proxies=old.proxies, trust_env=False,
         )
         old.close()
+
+    def _count(self, throttled):
+        stats = self.browser_stats.setdefault(
+            self.browser, {"requests": 0, "throttled": 0, "first": 0, "first_throttled": 0})
+        stats["requests"] += 1
+        stats["throttled"] += throttled
+        if self.fresh:
+            stats["first"] += 1
+            stats["first_throttled"] += throttled
+            self.fresh = False
 
     def get(self, url, params=None):
         backoffs = PROXY_BACKOFFS if self.proxied else BACKOFFS
@@ -153,6 +224,9 @@ class PacedSession:
                     base *= 0.5
                 wait = max(self.until - time.time(), base * self.factor)
             time.sleep(wait)
+            if self.proxied and self._expired():
+                self._rotate()
+            self.requests += 1
             try:
                 response = self.session.get(url, params=params, timeout=30)
             except RequestException:
@@ -163,12 +237,18 @@ class PacedSession:
                 self.until = time.time() + backoffs[attempt]
                 continue
             status = response.status_code
+            self._count(status == 429)
+            reconnected = self.proxied and self._reconnected(response)
+            self.reconnects += reconnected
             if status == 429:
                 self.throttled += 1
                 if self.proxied:
                     self._rotate()
+                    reconnected = False
                 else:
                     self.factor = min(8, self.factor * 2)
+            if reconnected:
+                self._rotate()
             if status == 429 or status >= 500 or status == 408:
                 if attempt == len(backoffs):
                     break

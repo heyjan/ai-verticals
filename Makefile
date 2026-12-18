@@ -47,6 +47,12 @@ DB_IMG               := $(PROJECT)-db
 DATA_VOL             := -v $(CURDIR)/data:/app/data:Z
 ENV_FILE             := --env-file .env
 
+# Route of the daily LinkedIn scrape: VIA=proxy (default; LINKEDIN_PROXY_URL
+# from .env, paid traffic) or VIA=local (this machine's own IP, much slower).
+# Local never sees .env, so it cannot use the proxy by accident.
+VIA                  ?= proxy
+LINKEDIN_ENV          = $(if $(filter proxy,$(VIA)),$(ENV_FILE),$(if $(filter local,$(VIA)),,$(error VIA must be 'proxy' or 'local', got '$(VIA)')))
+
 .PHONY: help doctor build build-scrapers build-classifier build-db build-compose \
         up down logs ps \
         scrape-linkedin scrape-linkedin-cities scrape-glassdoor scrape-glassdoor-cities \
@@ -112,11 +118,12 @@ scrape-linkedin-cities: ## Run LinkedIn per-city scraper. ARGS="--cities berlin,
 linkedin-7days: ## Backfill: LinkedIn per-city scrape of jobs posted in the past 7 days. `BG=1` to detach.
 	$(TMUX_WRAP)$(DOCKER) run --rm $(DATA_VOL) $(SCRAPERS_IMG) python -m scrapers.linkedin_cities --since week $(ARGS)
 
-linkedin-24hours: ## Daily (cron): LinkedIn per-city scrape of jobs posted in the past 24 hours. Uses LINKEDIN_PROXY_URL from .env if set. `BG=1` to detach.
-	$(TMUX_WRAP)$(DOCKER) run --rm $(ENV_FILE) $(DATA_VOL) $(SCRAPERS_IMG) python -m scrapers.linkedin_cities --since 24h $(ARGS)
+linkedin-24hours: ## Daily (cron): LinkedIn per-city scrape of jobs posted in the past 24 hours. VIA=proxy (default) or VIA=local. `BG=1` to detach.
+	@[ "$(VIA)" != proxy ] || grep -q '^LINKEDIN_PROXY_URL=.' .env || { echo "VIA=proxy needs LINKEDIN_PROXY_URL in .env (or use VIA=local)" >&2; exit 1; }
+	$(TMUX_WRAP)$(DOCKER) run --rm $(LINKEDIN_ENV) $(DATA_VOL) $(SCRAPERS_IMG) python -m scrapers.linkedin_cities --since 24h $(ARGS)
 
-linkedin-daily: ## Full LinkedIn 24h pipeline: scrape past 24h -> merge -> cross-DB dedup + import. `BG=1` to detach (cron-friendly).
-	$(TMUX_WRAP)scripts/linkedin_daily.sh
+linkedin-daily: ## Full LinkedIn 24h pipeline: scrape past 24h -> merge -> cross-DB dedup + import. VIA=proxy (default) or VIA=local. `BG=1` to detach (cron-friendly).
+	$(if $(LINKEDIN_ENV),)$(TMUX_WRAP)env VIA=$(VIA) scripts/linkedin_daily.sh
 
 xing-daily: ## Full Xing daily pipeline: incremental scrape (radius 20) -> merge -> clean -> import -> categorize. `BG=1` to detach (cron-friendly).
 	$(TMUX_WRAP)scripts/xing_daily.sh
