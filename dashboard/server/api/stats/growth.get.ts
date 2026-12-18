@@ -9,6 +9,10 @@
  *               generate_series) so weekday/weekend rhythm is visible. Only
  *               ~40% of rows carry a posted_date (LinkedIn ~91%, Xing 0%), so
  *               this is the *posting-activity* trend, not the whole dataset.
+ *               Closed jobs count too: the prunes set active=false once a role
+ *               stops taking applications, and counting only open ones made
+ *               every past week shrink after the fact (June 2026: 366 of 4,818).
+ *               The last 365 days, for the 4W / 3M / 12M views.
  *  - intake   : rows grouped by `first_seen_at::date` (when WE first ingested
  *               them). Lumpy — one spike per scrape/backfill — but it's the
  *               honest "our dataset is growing" curve. The client turns this
@@ -37,7 +41,7 @@ interface SummaryRow {
 }
 
 export default defineEventHandler(async () => {
-  // Daily posting activity, gap-filled, capped to the most recent ~90 days
+  // Daily posting activity, gap-filled, capped to the most recent 365 days
   // (or the start of our posted_date history, whichever is later).
   const posting = (await db.execute(sql`
     SELECT
@@ -46,8 +50,8 @@ export default defineEventHandler(async () => {
       extract(dow from g)::int        AS dow
     FROM generate_series(
       greatest(
-        coalesce((SELECT min(posted_date) FROM jobs WHERE active), current_date - 89),
-        current_date - 89
+        coalesce((SELECT min(posted_date) FROM jobs), current_date - 364),
+        current_date - 364
       ),
       current_date,
       interval '1 day'
@@ -55,7 +59,7 @@ export default defineEventHandler(async () => {
     LEFT JOIN (
       SELECT posted_date AS d, count(*)::int AS cnt
       FROM jobs
-      WHERE active AND posted_date IS NOT NULL
+      WHERE posted_date >= current_date - 364
       GROUP BY 1
     ) p ON p.d = g::date
     ORDER BY g

@@ -41,13 +41,23 @@ const props = defineProps<{
 const summary = computed(() => props.data?.summary)
 const posting = computed(() => props.data?.posting ?? [])
 const intake = computed(() => props.data?.intake ?? [])
-const postingRange = ref<'4w' | '3m'>('4w')
-const postingRangeDays = computed(() => postingRange.value === '3m' ? 90 : 28)
-const visiblePosting = computed(() => posting.value.slice(-postingRangeDays.value))
-const postingRangeLabel = computed(() => postingRange.value === '3m' ? '3 months' : '4 weeks')
-function togglePostingRange() {
-  postingRange.value = postingRange.value === '3m' ? '4w' : '3m'
-}
+// The API sends 365 days; each range shows the most recent slice of them.
+const POSTING_RANGES = [
+  { key: '4w', days: 28, short: '4W', label: '4 weeks' },
+  { key: '3m', days: 90, short: '3M', label: '3 months' },
+  { key: '12m', days: 365, short: '12M', label: '12 months' },
+] as const
+type PostingRange = (typeof POSTING_RANGES)[number]['key']
+const postingRange = ref<PostingRange>('4w')
+const activePostingRange = computed(
+  () => POSTING_RANGES.find((r) => r.key === postingRange.value) ?? POSTING_RANGES[0],
+)
+const visiblePosting = computed(() => posting.value.slice(-activePostingRange.value.days))
+const postingRangeLabel = computed(() => activePostingRange.value.label)
+// A year of daily bars is too narrow for gaps, weekend stripes and a 20 ms
+// delay per bar (7 s for the last one), so the long view is drawn denser.
+const denseBars = computed(() => visiblePosting.value.length > 120)
+const barDelayStep = computed(() => Math.min(0.02, 1.8 / Math.max(1, visiblePosting.value.length)))
 
 // ── KPIs ──────────────────────────────────────────────────────────────
 const velocity = computed(() =>
@@ -99,6 +109,7 @@ const movingAveragePath = computed(() => {
 // Label only a handful of x-ticks so they don't collide.
 function xTickLabel(p: PostingPoint, i: number): string | null {
   const n = visiblePosting.value.length
+  if (denseBars.value) return p.date.endsWith('-01') ? shortMonth(p.date) : null
   const step = n > 60 ? 14 : n > 28 ? 7 : n > 14 ? 4 : n > 8 ? 2 : 1
   if (i === n - 1 || i % step === 0) return shortDate(p.date)
   return null
@@ -134,10 +145,13 @@ const cumulativePath = computed(() => {
 })
 
 // ── Date helpers ─────────────────────────────────────────────────────
+const MONTHS = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 function shortDate(iso: string): string {
   const [, m, d] = iso.split('-')
-  const months = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-  return `${months[Number(m)]} ${Number(d)}`
+  return `${MONTHS[Number(m)]} ${Number(d)}`
+}
+function shortMonth(iso: string): string {
+  return MONTHS[Number(iso.split('-')[1])] ?? ''
 }
 
 // ── Fresh-jobs feed (one at a time) ──────────────────────────────────
@@ -248,18 +262,24 @@ function salaryLabel(job: Pick<RecentJob, 'salary_min' | 'salary_max' | 'salary_
                 <span class="legend-swatch legend-swatch--weekend ml-2" /> weekend
                 <span class="legend-swatch legend-swatch--average ml-2" /> 7d avg
               </span>
-              <button
-                class="chart-range-button"
-                type="button"
-                :aria-label="postingRange === '3m' ? 'Show four weeks of posting activity' : 'Show three months of posting activity'"
-                @click="togglePostingRange"
-              >
-                {{ postingRange === '3m' ? '4W' : '3M' }}
-              </button>
+              <div class="chart-range" role="group" aria-label="Posting activity range">
+                <button
+                  v-for="r in POSTING_RANGES"
+                  :key="r.key"
+                  class="chart-range-button"
+                  :class="{ 'chart-range-button--active': r.key === postingRange }"
+                  type="button"
+                  :aria-pressed="r.key === postingRange"
+                  :aria-label="`Show ${r.label} of posting activity`"
+                  @click="postingRange = r.key"
+                >
+                  {{ r.short }}
+                </button>
+              </div>
             </div>
           </div>
           <div class="posting-chart">
-            <div class="bars">
+            <div class="bars" :class="{ 'bars--dense': denseBars }">
               <div
                 v-for="(p, i) in visiblePosting"
                 :key="p.date"
@@ -270,7 +290,7 @@ function salaryLabel(job: Pick<RecentJob, 'salary_min' | 'salary_max' | 'salary_
                   <div
                     class="bar-fill"
                     :class="isWeekend(p.dow) ? 'bar-fill--weekend' : ''"
-                    :style="{ height: barHeight(p.count), animationDelay: `${i * 0.02}s` }"
+                    :style="{ height: barHeight(p.count), animationDelay: `${i * barDelayStep}s` }"
                   />
                 </div>
                 <span class="bar-tick">{{ xTickLabel(p, i) }}</span>
@@ -528,6 +548,25 @@ function salaryLabel(job: Pick<RecentJob, 'salary_min' | 'salary_max' | 'salary_
   color: var(--color-ink);
   border-color: var(--color-ink);
 }
+.chart-range {
+  display: flex;
+}
+.chart-range-button {
+  position: relative;
+}
+.chart-range-button + .chart-range-button {
+  margin-left: -1px;
+}
+.chart-range-button:hover,
+.chart-range-button--active {
+  z-index: 1;
+}
+.chart-range-button--active,
+.chart-range-button--active:hover {
+  color: var(--color-surface);
+  background: var(--color-ink);
+  border-color: var(--color-ink);
+}
 
 /* ── bar chart ── */
 .posting-chart {
@@ -573,6 +612,18 @@ function salaryLabel(job: Pick<RecentJob, 'salary_min' | 'salary_max' | 'salary_
 .bar-col:hover .bar-fill { background: var(--color-accent); }
 .bar-col:hover .bar-fill--weekend {
   background: repeating-linear-gradient(45deg, var(--color-accent) 0 2px, transparent 2px 4px);
+}
+/* 12 months: bars are ~2px wide, so no gaps, and weekends flat instead of
+   striped (the 1px borders alone would swallow the bar). */
+.bars--dense {
+  gap: 0;
+}
+.bars--dense .bar-fill--weekend {
+  background: var(--color-ink-faint);
+  border: 0;
+}
+.bars--dense .bar-col:hover .bar-fill--weekend {
+  background: var(--color-accent);
 }
 @keyframes bar-grow {
   from { transform: scaleY(0); }
