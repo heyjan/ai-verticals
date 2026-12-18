@@ -4,7 +4,7 @@ const { overview, byCategory, byCity, byLevel, topCompanies, companyFilter, know
 
 const stats = computed(() => overview.data.value as Record<string, any> | undefined)
 const categories = computed(() => (byCategory.data.value as any[] | undefined) ?? [])
-const cities = computed(() => (byCity.data.value as any[] | undefined) ?? [])
+const cities = computed(() => byCity.data.value ?? [])
 const levels = computed(() => (byLevel.data.value as any[] | undefined) ?? [])
 const companies = computed(() => (topCompanies.data.value as any[] | undefined) ?? [])
 
@@ -46,16 +46,10 @@ const unspecifiedCount = computed(() =>
 )
 
 const mappableCities = computed(() =>
-  cities.value.filter((c: any) => c.lat != null && c.lon != null),
+  cities.value.flatMap(({ lat, lon, ...city }) =>
+    lat == null || lon == null ? [] : [{ ...city, lat, lon }],
+  ),
 )
-
-const tooltip = ref<{ city: string; count: number; x: number; y: number } | null>(null)
-
-function onMapHover(payload: { city: string; count: number; screenX: number; screenY: number } | null) {
-  tooltip.value = payload
-    ? { city: payload.city, count: payload.count, x: payload.screenX, y: payload.screenY }
-    : null
-}
 
 type ViewportMode = 'metrics' | 'graph' | 'map'
 const viewportMode = ref<ViewportMode>('metrics')
@@ -71,7 +65,7 @@ const recentJobsData = computed<any[]>(() => {
 })
 
 // ── Fullscreen: take the viewport panel to the full screen via the
-// Fullscreen API. Works for both map (TresJS canvas) and graph (SVG)
+// Fullscreen API. Works for both map (SVG) and graph (SVG)
 // because they're both children of the same panel element. Escape exits
 // natively; we listen to `fullscreenchange` so the button stays in sync.
 const viewportRef = ref<HTMLElement | null>(null)
@@ -123,67 +117,6 @@ function onGraphHover(
   graphTooltip.value = payload
     ? { label: payload.label, count: payload.count, level: payload.level, x: payload.screenX, y: payload.screenY }
     : null
-}
-
-const selectedCity = ref<string | null>(null)
-const cityDetail = ref<any>(null)
-const cityDetailPending = ref(false)
-const currentJobIndex = ref(0)
-// Sequence number so a slower fetch for a previous city can't overwrite
-// the result of a newer click. Without this, rapid city switches can
-// leave the panel showing data for the wrong city.
-let cityFetchSeq = 0
-
-async function onCitySelect(city: string) {
-  if (selectedCity.value === city) {
-    selectedCity.value = null
-    cityDetail.value = null
-    currentJobIndex.value = 0
-    return
-  }
-  const seq = ++cityFetchSeq
-  selectedCity.value = city
-  cityDetailPending.value = true
-  // Don't clear cityDetail here — the stale data keeps the card and
-  // summary rendered while the new fetch is in flight, so switching
-  // cities feels instant instead of unmounting/remounting the card.
-  // The seq check below discards the response if the user has moved on.
-  currentJobIndex.value = 0
-  try {
-    const data = await $fetch('/api/stats/city-detail', { params: { city } })
-    if (seq !== cityFetchSeq) return
-    cityDetail.value = data
-  } catch {
-    if (seq !== cityFetchSeq) return
-    cityDetail.value = null
-  }
-  if (seq !== cityFetchSeq) return
-  cityDetailPending.value = false
-}
-
-function closeCityDetail() {
-  cityFetchSeq++
-  selectedCity.value = null
-  cityDetail.value = null
-  currentJobIndex.value = 0
-}
-
-function formatSalary(n: number): string {
-  return `${Math.round(n / 1000)}k`
-}
-
-const jobsWithSalary = computed<any[]>(() => {
-  const r = cityDetail.value?.ranges
-  return Array.isArray(r) ? r : []
-})
-
-const currentJob = computed(() => jobsWithSalary.value[currentJobIndex.value] ?? null)
-
-function prevJob() {
-  if (currentJobIndex.value > 0) currentJobIndex.value--
-}
-function nextJob() {
-  if (currentJobIndex.value < jobsWithSalary.value.length - 1) currentJobIndex.value++
 }
 
 const companyTooltip = ref<{ text: string; x: number; y: number } | null>(null)
@@ -344,15 +277,11 @@ function pct(value: number, max: number): string {
           :jobs="recentJobsData"
           :pending="growth.pending.value"
         />
-        <SceneSetup v-else-if="viewportMode === 'map'" mode="map">
-          <AnimatedGrid />
-          <GermanyMap
-            v-if="mappableCities.length"
-            :city-data="mappableCities"
-            @hover="onMapHover"
-            @select="onCitySelect"
-          />
-        </SceneSetup>
+        <GermanyMap
+          v-else-if="viewportMode === 'map'"
+          :city-data="mappableCities"
+          :pending="byCity.pending.value"
+        />
         <KnowledgeGraph
           v-else-if="graphData.nodes.length"
           :data="graphData"
@@ -381,27 +310,6 @@ function pct(value: number, max: number): string {
         </div>
       </div>
 
-      <!-- Map tooltip — teleported into the viewport overlay so it's visible
-           in fullscreen mode too. -->
-      <Teleport to="#viewport-overlay-root" :disabled="!isMounted">
-        <Transition
-          enter-active-class="transition-all duration-150 ease-out"
-          leave-active-class="transition-all duration-100 ease-in"
-          enter-from-class="opacity-0 translate-y-1"
-          leave-to-class="opacity-0 translate-y-1"
-        >
-          <div
-            v-if="tooltip"
-            class="tooltip-panel fixed z-50"
-            :style="{ left: `${tooltip.x + 16}px`, top: `${tooltip.y - 20}px` }"
-          >
-            <p class="font-mono text-[9.5px] uppercase tracking-[0.2em] text-ink-faint">{{ tooltip.city }}</p>
-            <p class="font-mono text-[18.5px] font-bold text-ink mt-0.5">{{ tooltip.count }}<span class="text-[9.5px] font-normal text-ink-faint ml-1">jobs</span></p>
-          </div>
-        </Transition>
-      </Teleport>
-
-      <!-- Graph tooltip (matches the map tooltip aesthetic) — same overlay target -->
       <Teleport to="#viewport-overlay-root" :disabled="!isMounted">
         <Transition
           enter-active-class="transition-all duration-150 ease-out"
@@ -424,177 +332,7 @@ function pct(value: number, max: number): string {
         </Transition>
       </Teleport>
 
-      <!-- City detail stack: salary summary + swipeable per-job card -->
-      <Transition
-        enter-active-class="transition-all duration-200 ease-out"
-        leave-active-class="transition-all duration-150 ease-in"
-        enter-from-class="opacity-0 translate-x-4"
-        leave-to-class="opacity-0 translate-x-4"
-      >
-        <div
-          v-if="selectedCity"
-          class="city-detail-stack absolute top-3 left-3 z-20 w-[280px] flex flex-col gap-2"
-        >
-          <div class="city-detail-panel">
-            <div class="flex items-center justify-between mb-3">
-              <h3 class="font-mono text-[11.5px] uppercase tracking-[0.2em] text-ink font-bold">{{ selectedCity }}</h3>
-              <button
-                class="font-mono text-[9.5px] text-ink-faint hover:text-ink transition-colors cursor-pointer"
-                @click="closeCityDetail"
-              >&times; close</button>
-            </div>
-
-            <template v-if="cityDetailPending && !cityDetail">
-              <div class="animate-pulse space-y-2">
-                <div class="h-3 w-3/4 bg-surface-ruled" />
-                <div class="h-3 w-1/2 bg-surface-ruled" />
-              </div>
-            </template>
-
-            <template v-else-if="cityDetail && cityDetail.count > 0">
-              <p class="font-mono text-[8.5px] uppercase tracking-[0.15em] text-ink-faint mb-3">
-                {{ cityDetail.count }} jobs with salary data
-              </p>
-
-              <div class="grid grid-cols-2 gap-x-4 gap-y-3 mb-4">
-                <div>
-                  <p class="font-mono text-[14.5px] font-bold text-ink">{{ formatSalary(cityDetail.medianLow) }}&ndash;{{ formatSalary(cityDetail.medianHigh) }}</p>
-                  <p class="font-mono text-[7.5px] uppercase tracking-[0.15em] text-ink-faint">Median range</p>
-                </div>
-                <div>
-                  <p class="font-mono text-[14.5px] font-bold text-ink">{{ formatSalary(cityDetail.avgLow) }}&ndash;{{ formatSalary(cityDetail.avgHigh) }}</p>
-                  <p class="font-mono text-[7.5px] uppercase tracking-[0.15em] text-ink-faint">Average range</p>
-                </div>
-                <div>
-                  <p class="font-mono text-[12.5px] text-ink-light">{{ formatSalary(cityDetail.min) }}</p>
-                  <p class="font-mono text-[7.5px] uppercase tracking-[0.15em] text-ink-faint">Lowest</p>
-                </div>
-                <div>
-                  <p class="font-mono text-[12.5px] text-ink-light">{{ formatSalary(cityDetail.max) }}</p>
-                  <p class="font-mono text-[7.5px] uppercase tracking-[0.15em] text-ink-faint">Highest</p>
-                </div>
-              </div>
-
-              <div class="salary-distribution">
-                <p class="font-mono text-[7.5px] uppercase tracking-[0.15em] text-ink-faint mb-2">Distribution (EUR/year)</p>
-                <div class="space-y-[2px]">
-                  <div
-                    v-for="(r, i) in cityDetail.ranges.slice(0, 20)"
-                    :key="i"
-                    class="salary-bar-row"
-                  >
-                    <div
-                      class="salary-bar"
-                      :style="{
-                        left: `${(r.low / cityDetail.max) * 100}%`,
-                        width: `${((r.high - r.low) / cityDetail.max) * 100}%`,
-                      }"
-                    />
-                  </div>
-                </div>
-                <div class="flex justify-between mt-1">
-                  <span class="font-mono text-[7.5px] text-ink-ghost">0k</span>
-                  <span class="font-mono text-[7.5px] text-ink-ghost">{{ formatSalary(cityDetail.max) }}</span>
-                </div>
-              </div>
-            </template>
-
-            <template v-else>
-              <p class="font-mono text-[9.5px] text-ink-faint">No salary data available for this city.</p>
-            </template>
-          </div>
-
-          <!-- Swipeable per-job card: one job at a time, prev/next arrows.
-               Stays mounted across city switches as long as some data is
-               available; content is replaced reactively when the fetch
-               settles. -->
-          <div
-            v-if="currentJob"
-            class="city-detail-panel city-job-card"
-          >
-            <div class="flex items-center justify-between mb-3">
-              <p class="font-mono text-[8.5px] uppercase tracking-[0.2em] text-ink-faint">
-                Job <span class="text-ink tabular-nums">{{ currentJobIndex + 1 }}</span>
-                <span class="text-ink-ghost"> / </span>
-                <span class="tabular-nums">{{ jobsWithSalary.length }}</span>
-              </p>
-              <div class="flex items-center gap-1">
-                <button
-                  class="city-job-nav"
-                  :disabled="currentJobIndex === 0"
-                  :aria-label="'Previous job'"
-                  @click="prevJob"
-                >
-                  <svg viewBox="0 0 16 16" class="w-3 h-3" aria-hidden="true">
-                    <path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" />
-                  </svg>
-                </button>
-                <button
-                  class="city-job-nav"
-                  :disabled="currentJobIndex >= jobsWithSalary.length - 1"
-                  :aria-label="'Next job'"
-                  @click="nextJob"
-                >
-                  <svg viewBox="0 0 16 16" class="w-3 h-3" aria-hidden="true">
-                    <path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" />
-                  </svg>
-                </button>
-              </div>
-            </div>
-
-            <p class="font-mono text-[11.5px] text-ink font-bold leading-snug mb-1 break-words">
-              <a
-                v-if="currentJob.url"
-                :href="currentJob.url"
-                target="_blank"
-                rel="noopener"
-                class="hover:text-accent transition-colors"
-              >{{ currentJob.title }}</a>
-              <span v-else>{{ currentJob.title }}</span>
-            </p>
-            <p class="font-mono text-[9.5px] text-ink-light mb-3 truncate">{{ currentJob.company }}</p>
-
-            <div class="flex items-baseline justify-between mb-2">
-              <p class="font-mono text-[14.5px] font-bold text-ink">
-                {{ formatSalary(currentJob.low) }}&ndash;{{ formatSalary(currentJob.high) }}
-              </p>
-              <span
-                v-if="currentJob.category && currentJob.category !== 'Other'"
-                class="font-mono text-[7.5px] uppercase tracking-[0.15em] text-ink-faint"
-              >{{ currentJob.category }}</span>
-            </div>
-
-            <div class="salary-bar-row">
-              <div
-                class="salary-bar"
-                :style="{
-                  left: `${(currentJob.low / cityDetail.max) * 100}%`,
-                  width: `${((currentJob.high - currentJob.low) / cityDetail.max) * 100}%`,
-                }"
-              />
-            </div>
-            <div class="flex justify-between mt-1">
-              <span class="font-mono text-[7.5px] text-ink-ghost">0k</span>
-              <span class="font-mono text-[7.5px] text-ink-ghost">{{ formatSalary(cityDetail.max) }}</span>
-            </div>
-          </div>
-        </div>
-      </Transition>
-
-      <!-- Viewport labels -->
-      <template v-if="viewportMode === 'map'">
-        <div class="absolute bottom-2 left-3 z-10 pointer-events-none">
-          <p class="font-mono text-[7.5px] uppercase tracking-[0.3em] text-ink-faint/40">
-            geo.distribution // perspective
-          </p>
-        </div>
-        <div class="absolute top-2 left-3 z-10 pointer-events-none">
-          <p class="status-flicker font-mono text-[7.5px] uppercase tracking-[0.3em] text-ink-faint/40">
-            viewport.3d
-          </p>
-        </div>
-      </template>
-      <template v-else-if="viewportMode === 'graph'">
+      <template v-if="viewportMode === 'graph'">
         <div class="absolute bottom-2 left-3 z-10 pointer-events-none">
           <p class="font-mono text-[7.5px] uppercase tracking-[0.3em] text-ink-faint/40">
             knowledge.mechanism // schematic
@@ -606,7 +344,7 @@ function pct(value: number, max: number): string {
           </p>
         </div>
       </template>
-      <template v-else>
+      <template v-else-if="viewportMode === 'metrics'">
         <div class="absolute bottom-2 left-3 z-10 pointer-events-none">
           <p class="font-mono text-[7.5px] uppercase tracking-[0.3em] text-ink-faint/40">
             growth.timeseries // telemetry
@@ -888,66 +626,9 @@ function pct(value: number, max: number): string {
   border-top: 1px solid var(--color-ink-ghost);
 }
 
-.city-detail-panel {
-  background: rgba(255, 255, 255, 0.95);
-  backdrop-filter: blur(8px);
-  border: 1px solid var(--color-ink-ghost);
-  border-radius: 4px;
-  padding: 14px 16px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
-}
-
-/* Let clicks pass through the panel surface to the 3D canvas behind it,
-   so cities that project beneath the panel (NW Germany) stay clickable
-   while the panel is open. Only interactive elements catch events.
-   The !important on the auto rule is intentional: the universal-selector
-   .none rule above otherwise wins specificity and renders buttons inert. */
-.city-detail-stack,
-.city-detail-stack .city-detail-panel,
-.city-detail-stack .city-detail-panel * {
-  pointer-events: none;
-}
-.city-detail-stack button,
-.city-detail-stack a {
-  pointer-events: auto !important;
-}
-.salary-bar-row {
-  position: relative;
-  height: 4px;
-  background: rgba(0, 0, 0, 0.04);
-  border-radius: 1px;
-}
-.salary-bar {
-  position: absolute;
-  top: 0;
-  height: 100%;
-  background: var(--color-accent);
-  opacity: 0.6;
-  border-radius: 1px;
-}
-
-/* Per-job card nav (prev/next arrows) — same monochrome register
-   as the fullscreen + viewport-toggle buttons. */
-.city-job-nav {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 20px;
-  padding: 0;
-  border: 1px solid var(--color-ink-ghost);
-  background: var(--color-surface);
-  color: var(--color-ink-faint);
-  cursor: pointer;
-  transition: color 160ms ease-out, background 160ms ease-out, border-color 160ms ease-out;
-}
-.city-job-nav:hover:not(:disabled) {
-  color: var(--color-ink);
-  border-color: var(--color-ink);
-}
-.city-job-nav:disabled {
-  opacity: 0.25;
-  cursor: default;
+.dash-viewport:has(.city-map) { container-type: inline-size; }
+@media (max-width: 700px) {
+  .dash-viewport:has(.city-map) { min-height: 640px; }
 }
 
 /* Teleport target — a zero-size container that lives inside the
