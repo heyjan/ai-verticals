@@ -42,10 +42,12 @@ const summary = computed(() => props.data?.summary)
 const posting = computed(() => props.data?.posting ?? [])
 const intake = computed(() => props.data?.intake ?? [])
 // The API sends 365 days; each range shows the most recent slice of them.
+// avgDays sets the trend line's window: longer ranges get a smoother line.
+// Multiples of 7 cover whole weeks, so the weekend dip cancels out.
 const POSTING_RANGES = [
-  { key: '4w', days: 28, short: '4W', label: '4 weeks' },
-  { key: '3m', days: 90, short: '3M', label: '3 months' },
-  { key: '12m', days: 365, short: '12M', label: '12 months' },
+  { key: '4w', days: 28, avgDays: 7, short: '4W', label: '4 weeks' },
+  { key: '3m', days: 90, avgDays: 14, short: '3M', label: '3 months' },
+  { key: '12m', days: 365, avgDays: 21, short: '12M', label: '12 months' },
 ] as const
 type PostingRange = (typeof POSTING_RANGES)[number]['key']
 const postingRange = ref<PostingRange>('4w')
@@ -79,7 +81,6 @@ function deltaLabel(n: number): string {
 }
 
 // ── Posting-activity bars ────────────────────────────────────────────
-const MOVING_AVG_DAYS = 7
 const postingMax = computed(() =>
   Math.max(1, ...visiblePosting.value.map((p) => p.count)),
 )
@@ -88,13 +89,21 @@ function barHeight(c: number): string {
   return `${Math.max((c / postingMax.value) * 100, c > 0 ? 4 : 0)}%`
 }
 const isWeekend = (dow: number) => dow === 0 || dow === 6
-const movingAverage = computed(() =>
-  visiblePosting.value.map((p, i, points) => {
-    const window = points.slice(Math.max(0, i - MOVING_AVG_DAYS + 1), i + 1)
-    const avg = window.reduce((sum, point) => sum + point.count, 0) / window.length
-    return { date: p.date, avg }
-  }),
-)
+// Trailing average over the full series, then cut to the visible range, so
+// the first visible days still average a full window (the days before them
+// are in the data, just not on screen). Only the very start of the series
+// averages fewer days.
+const movingAverage = computed(() => {
+  const points = posting.value
+  const windowDays = activePostingRange.value.avgDays
+  let sum = 0
+  const all = points.map((p, i) => {
+    sum += p.count
+    if (i >= windowDays) sum -= points[i - windowDays]!.count
+    return { date: p.date, avg: sum / Math.min(i + 1, windowDays) }
+  })
+  return all.slice(-visiblePosting.value.length)
+})
 const movingAveragePath = computed(() => {
   const pts = movingAverage.value
   if (pts.length < 1) return ''
@@ -260,7 +269,7 @@ function salaryLabel(job: Pick<RecentJob, 'salary_min' | 'salary_max' | 'salary_
               <span class="chart-legend">
                 <span class="legend-swatch legend-swatch--day" /> weekday
                 <span class="legend-swatch legend-swatch--weekend ml-2" /> weekend
-                <span class="legend-swatch legend-swatch--average ml-2" /> 7d avg
+                <span class="legend-swatch legend-swatch--average ml-2" /> {{ activePostingRange.avgDays }}d avg
               </span>
               <div class="chart-range" role="group" aria-label="Posting activity range">
                 <button
