@@ -44,7 +44,7 @@ from datetime import date
 from pathlib import Path
 
 from .linkedin_cities import DETAIL_URL, new_session
-from ._linkedin_state import retry_seconds
+from ._linkedin_state import PacedSession, retry_seconds
 
 RATE_LIMIT_BACKOFFS = (30, 60, 120)
 
@@ -100,6 +100,15 @@ def fetch(session, url: str):
     Returns the response (the last one even if still throttled), or None
     on a hard request error.
     """
+    if isinstance(session, PacedSession):
+        # Proxy: a 429 gets a new IP, cookies and browser profile and a retry
+        # after 2-3 s, as in the daily scrape. Waiting 30-120 s on the same
+        # IP made a proxied prune take about 12 hours.
+        try:
+            return session.get(url)
+        except RuntimeError as e:
+            print(f"      gave up: {e}", flush=True)
+            return None
     resp = None
     for attempt, wait in enumerate((0.0,) + RATE_LIMIT_BACKOFFS):
         if resp is not None and resp.status_code in THROTTLE_CODES:
@@ -180,6 +189,9 @@ def main() -> None:
     print(f"Checking {total} LinkedIn listings (GET, delay {args.delay_min}-{args.delay_max}s)...", flush=True)
 
     session = new_session()
+    if getattr(session, "proxies", None):
+        # Its own pauses stay below; PacedSession adds only the cooldowns.
+        session = PacedSession(session, (0.0, 0.0))
     dead: list[dict] = []
     alive = unknown = 0
     consecutive_throttle = 0
@@ -236,6 +248,8 @@ def main() -> None:
     out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
     status = "ABORTED (soft-blocked)" if aborted else "Done"
+    if isinstance(session, PacedSession):
+        print(f"\nProxy: {session.throttled} rate limits, each answered with a new IP")
     print(f"\n{status}. checked={checked}/{total} alive={alive} dead={len(dead)} unknown={unknown}")
     print(f"Wrote {len(dead)} closed listing(s) -> {out}")
     if dead:
