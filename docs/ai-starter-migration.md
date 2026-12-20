@@ -51,7 +51,7 @@ Already enforced: `scripts/pre-commit` for all checks; line-cap for every packag
 
 ## Step 2: harvest, then strip comments (one package per PR)
 
-Harvest status: done on 2026-12-20 for everything on `main` (all packages). The knowledge is in `docs/arc42/06_runtime_view.md`, `08_crosscutting_concepts.md`, `11_risks_and_technical_debt.md` and ADRs 0001 to 0004. The raw per-package reports are in `docs_private/comment-harvest/` (local only). Still to harvest: the uncommitted dedup rebuild in `scrapers/src/scrapers/dedup/`. Per package, sub-steps 1 and 2 below are therefore only a final check that nothing new has appeared since.
+Harvest status: done on 2026-12-20 for everything on `main` (all packages). The knowledge is in `docs/arc42/06_runtime_view.md`, `08_crosscutting_concepts.md`, `11_risks_and_technical_debt.md` and ADRs 0001 to 0004. The raw per-package reports are in `docs_private/comment-harvest/` (local only). The dedup rebuild was harvested on 2026-12-20 with its commit (`feat/dedup-ml-model`). Per package, sub-steps 1 and 2 below are therefore only a final check that nothing new has appeared since.
 
 Many comments hold knowledge the code cannot carry. Examples: why CloakBrowser identities must rotate by seed only (Cloudflare UA and Client Hints mismatch), why `turnstile.reset()` breaks the challenge, why the Glassdoor proxy is mandatory. Move that knowledge first, then delete.
 
@@ -61,7 +61,7 @@ Many comments hold knowledge the code cannot carry. Examples: why CloakBrowser i
 4. Verify: package tests, `tsc`, `nuxt build` as relevant. A trial run over the whole repo (922 comments in 87 files) passed tsc for `db` and `classifier`, the analytics/mcp-server/scrapers test suites, and `nuxt build`.
 5. Add the package to `no-comments`.
 
-Suggested order: `analytics`, `mcp-server`, `db`, `classifier`, `dashboard`, then `scrapers` after the dedup rebuild has landed (it touches `scrapers/src/scrapers/dedup/`).
+Suggested order: `analytics`, `mcp-server`, `db`, `classifier`, `dashboard`, `scrapers`.
 
 Not touched by the script, review by hand:
 

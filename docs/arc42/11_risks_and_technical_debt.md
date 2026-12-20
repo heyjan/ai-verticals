@@ -23,6 +23,7 @@ Collected on 2026-12-20 while harvesting code comments, plus checks against the 
 | DeepSeek retires model names without notice (2026-07-24 to 26 outage). | `classifier/src/deepseek.ts`, `analytics/` | Explicit pin, `DEEPSEEK_MODEL` override, startup model check ([ADR 0003](../adrs/0003-pin-deepseek-model-and-disable-thinking.md)). |
 | Company kinds cover only companies with at least 2 active listings. The long tail counts as employer by default. | `company_kinds` | Permissive LEFT JOIN default (§8.7). |
 | Legacy salaries stay visible until a fresh scrape pins their kind. | `job_salaries` | Fresh labels always win on upsert (§8.6). |
+| The LinkedIn and Xing daily pipelines share `data/processed/merged-latest.json` and `db_existing.json`. A slow LinkedIn scrape (13.7 h on 2026-08-11) can overlap Xing's merge and import and overwrite its inputs. On 2026-12-19 the runs overlapped (LinkedIn scraped until 22:31 UTC, Xing ran 21:00 to 21:54) without their merge phases colliding. | `scripts/linkedin_daily.sh`, `scripts/xing_daily.sh` | None. Needs a lockfile or run-scoped paths. |
 
 ## 11.2 Technical debt
 
@@ -31,4 +32,6 @@ Collected on 2026-12-20 while harvesting code comments, plus checks against the 
 - Comment numbers went stale. `growth.get.ts` said about 40% of rows had a `posted_date` (Xing 0%). On 2026-12-20 the real figures were 97.4% overall, LinkedIn 99.8%, Xing 93%, Glassdoor 0%. `enrich-companies.ts` said 61% of rows were inactive; the real figure was 81%. Measurements now live in §8 with a date.
 - The landing page (`dashboard/app/pages/index.vue`) shows placeholder testimonials "until real quotes land".
 - `scripts/scrape_status.py` runs on the host's `python3`, outside every uv package (see `docs/ai-starter-migration.md`, step 5).
-- The dedup rebuild is in progress outside `main` (`scrapers/src/scrapers/dedup/`). Its comments were not harvested here. Harvest them before stripping `scrapers/`.
+- Until 2026-12-20 the dedup rebuild ran in production from uncommitted files: the images build from the working tree, and the live model needs the 15-feature extractor that only existed there. Committed with `feat/dedup-ml-model`. Lesson: check `git status` before trusting that `main` is what runs.
+- 17 of the 254 rows the backfill absorbed are active again (updated as late as 2026-12-15). A re-scrape that hits an absorbed row's exact (source, source_id) reactivates it through the upsert, so the duplicate is live again. Fix: when the upsert lands on a row that a merge absorbed, fold it into its survivor instead of reactivating it, and re-run `make dedup-backfill`.
+- A code comment in `db/src/merge-duplicates.ts` names a `make dedup-backfill-undo` target that does not exist (undo is the manual UPDATE in §8.5).
