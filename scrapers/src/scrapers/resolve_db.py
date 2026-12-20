@@ -28,7 +28,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-from .dedup import DEFAULT_MODEL_PATH, build_match_fn, merge_duplicate
+from .dedup import DEFAULT_MODEL_PATH, build_match_fn, canonicalize_company_names, merge_duplicate
 from .dedup.text import normalize_company
 
 # Fields the importer will write onto the matched existing row. `source` is
@@ -57,16 +57,31 @@ def main() -> None:
     match_fn, desc = build_match_fn(args.model)
     print(f"new batch: {len(new)} | existing DB: {len(existing)} | matcher: {desc}")
 
-    # Block existing rows by normalized company (same blocking as the merge).
+    # Canonicalize company names across new ∪ existing BEFORE blocking.
+    #
+    # Blocking is an exact lookup on the normalized company, so brand variants
+    # land in different buckets and are never compared at all — LinkedIn posts
+    # under the parent brand ("Liebherr Group"), Xing under the operating
+    # entity ("Liebherr-IT Services GmbH"), and the same job imports twice.
+    # merge.py already canonicalizes, but only within a single batch, and the
+    # two sightings arrive on different nights. Doing it over both sides here
+    # is what closes the gap. Only the blocking key is affected — the rows
+    # themselves keep their original company strings.
+    canon, renamed = canonicalize_company_names(existing + new)
+    canon_company = {id_: j["company"] for id_, j in zip(map(id, existing + new), canon)}
+    block_key = lambda j: normalize_company(canon_company.get(id(j), j.get("company", "")))
+    if renamed:
+        print(f"canonicalized {len(renamed)} company-name variants before blocking")
+
     blocks: dict[str, list[dict]] = defaultdict(list)
     for e in existing:
-        blocks[normalize_company(e.get("company", ""))].append(e)
+        blocks[block_key(e)].append(e)
 
     unmatched: list[dict] = []
     merged_by_id: dict[object, dict] = {}  # existing id -> accumulating merged record
     for nj in new:
         hit = None
-        for e in blocks.get(normalize_company(nj.get("company", "")), ()):
+        for e in blocks.get(block_key(nj), ()):
             if match_fn(e, nj):
                 hit = e
                 break

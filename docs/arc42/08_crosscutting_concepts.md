@@ -76,19 +76,67 @@ Files: `scrapers/src/scrapers/linkedin_prune.py`, `scrapers/src/scrapers/xing_pr
 
 ## 8.5 Deduplication
 
-Files: `scrapers/src/scrapers/dedup/`, `merge.py`, `resolve_db.py`. The dedup rebuild in progress changes this area; update this section when it lands.
+Files: `scrapers/src/scrapers/dedup/`, `merge.py`, `resolve_db.py`, `dedup_backfill.py`, `db/src/merge-duplicates.ts`. The matcher is the fuzzy rule plus an ML model that adds recall (a pair is a duplicate if either says so).
+
+### Blocking
 
 - The batch merge and the cross-DB check (`resolve_db`) share one blocking: normalized company. Company suffixes (GmbH, AG, …) are stripped so "ACME GmbH" and "ACME AG" block together.
+- Blocking is an exact lookup, so brand variants land in different buckets and are never compared. LinkedIn posts under the parent brand ("Liebherr Group") and Xing under the operating entity ("Liebherr-IT Services GmbH"), so the same job imported twice. `merge.py` canonicalizes only within one batch, and the two sightings arrive on different nights. `resolve_db` therefore canonicalizes company names across new and existing rows before blocking. Only the blocking key changes; rows keep their scraped company strings.
+- Invisible formatting marks (soft hyphens, zero-width spaces and joiners, BOMs) are deleted, not turned into spaces. Otherwise "RW­TH Aa­chen" normalizes to "rw th aa chen", blocks under "rw" and never matches "RWTH Aachen". 56 company names carried them. The importer (`db/src/import/from-json.ts`) strips them too, as the single choke point into the database, because they also break user search.
+
+### Guards (run before any score)
+
+- Country: DACH is three markets. An Austrian or Swiss posting is its own listing even when employer and title are identical, so this guard precedes every other test. Only about 10% of rows name a country in `location`, so the city carries most of the signal. The guard is deliberately conservative: an unknown country never blocks a merge, a location naming several countries counts as unknown, and place names that exist in more than one country (Baden, Höchst, Brugg) are left out.
+- Company prefix collapse stops at country words: "SII Group Chile" is a prefix extension of "SII Group Germany" once legal-form and country suffixes are stripped, so any country word in the differing tail blocks it.
+- City: compared fuzzily, not for equality ("Ehingen (Donau)" on LinkedIn, "Ehingen an der Donau" on Xing). The city guard must run before the exact-title shortcut. It used to run after it, so two identical titles at one employer in different cities merged without the city being checked. That was latent while blocking used the exact company string, but canonicalized blocking routes far more pairs onto the shortcut.
+
+### Fuzzy rule
+
 - Title normalization drops gender markers ((m/w/d), (w/m/x), "all genders", `*in` / `:in`) and a leading seniority qualifier in parentheses.
-- Fuzzy rule: `token_sort` is character-level, so titles that differ by one role-defining word still score in the low 80s ("Software Developer" against "AI Software Engineer" scores 81). Below `MARGINAL_BAND`, the significant-token Jaccard must also clear `JACCARD_MIN`, with glue words dropped first. Above the band the titles are near-identical and the word check is skipped.
-- Model: a title TF-IDF candidate must clear a `token_set` gate, which drops about 95% of within-company pairs before the model runs. The gradient-boosting model is calibrated (sigmoid / Platt, the safe choice with few positives) so that a threshold found on out-of-fold predictions transfers to the refit model. Uncalibrated, a clear duplicate scored 0.80 against a 0.985 threshold. Feature importances come from a plain fit and are report-only.
-- Merging two records of one posting:
-  - salary and its provenance travel as one unit. The employer's figure beats a portal estimate, and either beats an unlabelled, 'unknown' or 'legacy' one; ties keep the longer string.
-  - search hits and sources are unioned as sets.
-  - prefix-variant company names collapse ("CHECK24 Travel" to "CHECK24"), then the batch is deduplicated again. This matters across sources: Xing and LinkedIn use the short brand, Glassdoor the legal entity name.
-- `resolve_db` folds an incoming posting into its matched DB row. Title, company, city, url and category stay the existing row's canonical values. Other fields take the more complete value.
-- The ML model only adds recall on top of the fuzzy rule (fuzzy match or model match). If the model file is missing or cannot be loaded (missing scikit-learn, version skew, corrupt file), dedup falls back to the fuzzy rule alone and says so in the log (`dedup/__init__.py`).
-- Evaluation and training data: benchmarks cap very large blocks so one employer cannot dominate the O(k²) pair count. Confirmed matches from `dedup_dbtest` are positive pairs with full text on both sides. Scores EXACT or ≥ 90 are safe; below 90, review by eye.
+- `token_sort` is character-level, so titles that differ by one role-defining word still score in the low 80s ("Software Developer" against "AI Software Engineer" scores 81). Below `MARGINAL_BAND`, the significant-token Jaccard must also clear `JACCARD_MIN`, with glue words dropped first. Above the band the titles are near-identical and the word check is skipped.
+
+### Model
+
+- A title TF-IDF candidate must clear a `token_set` gate, which drops about 95% of within-company pairs before the model runs.
+- Four features were added on 2026-08-05, because the previous model collapsed seniority levels and could not express the cross-entity pattern (LinkedIn parent brand against Xing legal entity):
+  - `sen_gap`: the model's strongest feature, `clean_sort`, is computed on titles with seniority stripped, so it merged "Junior Machine Learning Engineer" into "Machine Learning Engineer". Level is role-defining, so it gets its own signal, and an unspecified level counts as mid, which makes "Junior X" against "X" a gap.
+  - `city_sim`, with a separate "unknown" value for remote and nation-wide rows, so the tree does not confuse unknown with different.
+  - `company_sort` and `company_prefix`.
+- The model pins the feature list it was trained on. Loading it against code that extracts different features fails at load ("retrain with `make dedup-retrain`"), and dedup falls back to the fuzzy rule (below). Without the pin a mismatch either scores nonsense or crashes: `main`'s 11-feature code before 2026-12-20 raised `ValueError` on every pair it scored with the live 15-feature model.
+- Gradient boosting, calibrated (sigmoid / Platt, the safe choice with few positives) so that a threshold found on out-of-fold predictions transfers to the refit model. Uncalibrated, a clear duplicate scored 0.80 against a 0.985 threshold. Feature importances come from a plain fit and are report-only.
+- If the model file is missing or cannot be loaded (missing scikit-learn, version skew, corrupt file, feature mismatch), dedup falls back to the fuzzy rule alone and says so in the log (`dedup/__init__.py`).
+
+### Labelling loop and quality
+
+- `make dedup-candidates`, `dedup-judge`, `dedup-retrain`, `dedup-eval`. Each step writes to `data/processed/` and can be re-run, and the judge resumes from the verdicts already on disk.
+- Why the loop exists: the 2026-06 model was fit on 520 pairs with 23 positives, resampled from marginal fuzzy bands. On live data it lifted merges by 63.6% but collapsed seniority levels, and its 85.7% cross-validated precision did not transfer. The loop labels the production pair distribution instead.
+- Candidates (`dedup/candidates.py`): intra-company pairs plus the cross-company blind spot. Very large blocks are skipped as aggregator noise (job boards posting thousands of ads under one name). Cross-company pairs need a genuinely similar description, and prefix-related company pairs are grouped by first token instead of testing all pairs.
+- Judge (`dedup/llm_label.py`, DeepSeek V4-Flash): a deterministic 4xx skips the batch. An empty 200 body (about 1 batch in 3, usually with `finish_reason=length`) is retried and then split, so one awkward pair does not cost the other seven. Verdicts are written atomically, so an interrupted run never truncates the file.
+- Training holds out a stratified split, so the rare positive class is represented. Confirmed matches from `dedup_dbtest` are positive pairs with full text on both sides; scores EXACT or ≥ 90 are safe, below 90 review by eye. Benchmarks cap very large blocks so one employer cannot dominate the O(k²) pair count.
+- Regression set: `data/processed/dedup_judged.json`, 7,335 pairs judged by the LLM (1,619 duplicates). Rerun `make dedup-eval` after any dedup change. Numbers:
+
+| Matcher | Precision | Recall | Measured |
+| --- | --- | --- | --- |
+| fuzzy only | 96.6% | 22.5% | 2026-12-20, all pairs |
+| fuzzy + model (live, threshold 0.579) | 97.4% | 83.9% | 2026-12-20, all pairs (includes training pairs) |
+| fuzzy + model, held-out 25% | 97.4% | 82.2% | 2026-08-11 |
+
+- The judge is reliable on seniority and brand variants and weakest on multi-country entities (`SII Group Germany` against `SII Group Belgium`), which is what the country guard covers.
+
+### Merging two records of one posting
+
+- Salary and its provenance travel as one unit. The employer's figure beats a portal estimate, and either beats an unlabelled, 'unknown' or 'legacy' one; ties keep the longer string.
+- Search hits and sources are unioned as sets.
+- Prefix-variant company names collapse ("CHECK24 Travel" to "CHECK24"), then the batch is deduplicated again. This matters across sources: Xing and LinkedIn use the short brand, Glassdoor the legal entity name.
+- `resolve_db` folds an incoming posting into its matched DB row. Title, company, city, url and category stay the existing row's canonical values; other fields take the more complete value.
+
+### Backfill of existing duplicates
+
+- `resolve_db` only folds incoming rows into existing ones; it never compares existing rows with each other. Duplicates imported before the 2026-08-11 blocking fix need the one-off backfill: `make dedup-backfill` (plan, no writes), then `make dedup-backfill-apply`. Applied in August 2026 (plan of 2026-08-12): 241 clusters, 254 absorbed rows.
+- Each cluster is one transaction: the survivor absorbs its duplicates and they go inactive together, or nothing in that cluster changes.
+- Undo is manual. The plan file records which survivor took which rows, and the apply step prints `UPDATE jobs SET active=true WHERE id IN (<deactivate_ids from the plan>)`. There is no `dedup-backfill-undo` target, although a code comment names one. The undo does not revert the fields the survivor took over.
+- `posted_date` is Drizzle `date()` in string mode: it wants `'YYYY-MM-DD'`, and a `Date` object makes the driver throw.
+- A unique-key collision (23505 on `jobs_source_unique`) when writing the unioned source is retried without touching `source`. Real case: legacy rows seeded 2026-05-19 carry repeated values like `glassdoor+glassdoor` that normalize onto a clean sibling's key. The union is cosmetic; folding the duplicate is the point. The same pattern recurs wherever many names collapse onto one (job merges, the backfill, re-keying company descriptions): promote one row per canonical (`DISTINCT ON`) or catch 23505 and retry without the colliding field.
 
 ## 8.6 Salary provenance
 

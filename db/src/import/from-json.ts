@@ -93,6 +93,19 @@ function toPostedDate(raw: string | undefined): string | null {
   return m ? m[1] : null
 }
 
+// Zero-width formatting marks that scraped HTML carries through: soft hyphens
+// (U+00AD) from justified text, zero-width spaces/joiners, word joiner, BOM.
+// They are invisible but not inert — every normalizer turns punctuation into
+// whitespace, so "RW­TH Aa­chen" became the tokens "rw th aa chen" and blocked
+// under "rw", making it un-matchable against "RWTH Aachen". They also break
+// user search, since nobody types a soft hyphen.
+//
+// Stripped here because the importer is the single choke point for rows
+// entering the database; doing it downstream leaves every consumer to
+// rediscover the problem.
+const INVISIBLE = /[­​‌‍⁠﻿]/g
+const clean = (s: string | undefined | null): string => (s ?? '').replace(INVISIBLE, '')
+
 const toAmount = (n: unknown): number | null =>
   typeof n === 'number' && Number.isFinite(n) ? Math.round(n) : null
 
@@ -192,10 +205,10 @@ async function main(): Promise<void> {
     .map((r) => ({
       source: r.source!,
       sourceId: r.source_id!,
-      title: r.title!,
-      company: r.company!,
-      location: r.location ?? '',
-      city: r.city ?? '',
+      title: clean(r.title),
+      company: clean(r.company),
+      location: clean(r.location),
+      city: clean(r.city),
       description: r.description ?? '',
       salary: r.salary ?? '',
       jobLevel: r.job_level ?? '',
