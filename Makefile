@@ -104,6 +104,20 @@ logs: ## Tail logs from all services
 ps: ## Show service status
 	$(DC) ps
 
+# ----- MCP server (mcp-server/, compose profile "mcp") ------------------
+
+mcp-up: ## Build + (re)start the MCP server (needs MCP_OWNER_TOKEN_SHA256 + MCP_RO_PASSWORD in .env)
+	$(DC) --profile mcp up -d --build mcp
+
+mcp-logs: ## Tail MCP server logs
+	$(DC) --profile mcp logs -f mcp
+
+mcp-token: ## Print a new owner token + its SHA-256 (put only the hash in .env)
+	$(DC) --profile mcp run --rm --no-deps mcp /app/.venv/bin/python -m jobs_mcp.tokens new
+
+mcp-revoke-all: ## Revoke every OAuth token the MCP server issued
+	$(DC) --profile mcp exec mcp /app/.venv/bin/python -m jobs_mcp.tokens revoke-all
+
 psql: ## Open a psql shell against the running Postgres
 	$(DC) exec postgres psql -U $${POSTGRES_USER:-jobs} -d $${POSTGRES_DB:-jobs}
 

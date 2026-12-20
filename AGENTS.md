@@ -21,6 +21,7 @@ This is a pnpm-workspace monorepo plus a Python package and a Postgres image:
 | `dashboard/`   | Nuxt 4 + Tailwind 4 + Three.js UI. Imports schema/client from `@ai-job-classifier/db`.           |
 | `classifier/`  | TS pipeline service: DeepSeek-backed `discover-taxonomy`, `enrich-companies`, and batched `classify-jobs`. |
 | `analytics/`   | Python 3.13 FastAPI + Pydantic AI service for authenticated, read-only Data Chat.                 |
+| `mcp-server/`  | Python MCP server (read-only, OAuth 2.1 + owner token) at mcp.ai-verticals.dev: jobs, companies, AI/tech stacks. See its README. |
 | `scrapers/`    | Python (uv) LinkedIn + Glassdoor scrapers, merge, clean.                                         |
 | `data/seed/`   | `jobs.db` — committed SQLite snapshot, the source of truth for bootstrapping a fresh Postgres.   |
 | `data/raw/`    | Local scraper outputs (gitignored).                                                              |

@@ -39,6 +39,7 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-jobs}:${POSTGRES_PASSWORD:-jobs}@postgres:5432/${POSTGRES_DB:-jobs}
       CHAT_RO_PASSWORD: ${CHAT_RO_PASSWORD}
+      MCP_RO_PASSWORD: ${MCP_RO_PASSWORD:-}
       SEED_DB_PATH: /app/data/seed/jobs.db
     # No bind mount: the seed image bakes in data/seed/jobs.db so a
     # remote deploy bootstraps without any host mount. A bind mount
@@ -114,6 +115,42 @@ services:
       - default
       - proxy
 
+  # Read-only MCP server over the job data (mcp-server/). Public at https://mcp.ai-verticals.dev/mcp;
+  # OAuth 2.1 (claude.ai, Claude Code) or the owner token as a bearer. Not started by `make up`:
+  # it needs MCP_OWNER_TOKEN_SHA256 + MCP_RO_PASSWORD in .env. See mcp-server/README.md.
+  mcp:
+    restart: unless-stopped
+    profiles: ["mcp"]
+    build:
+      context: .
+      dockerfile: mcp-server/Dockerfile
+    environment:
+      MCP_DATABASE_URL: postgres://mcp_ro:${MCP_RO_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-jobs}
+      MCP_OWNER_TOKEN_SHA256: ${MCP_OWNER_TOKEN_SHA256:-}
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-https://mcp.ai-verticals.dev}
+      MCP_STATE_DIR: /data
+    volumes:
+      # OAuth clients + hashed tokens (SQLite). Holds no job data.
+      - mcp-state:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.aiverticals-mcp.rule=Host(`mcp.ai-verticals.dev`)
+      - traefik.http.routers.aiverticals-mcp.entrypoints=websecure
+      - traefik.http.routers.aiverticals-mcp.tls.certresolver=letsencrypt
+      - traefik.http.services.aiverticals-mcp.loadbalancer.server.port=8000
+    networks:
+      - default
+      - proxy
+
 networks:
   proxy:
     external: true
@@ -121,3 +158,4 @@ networks:
 volumes:
   pg-data:
   cv-builder-data:
+  mcp-state:
