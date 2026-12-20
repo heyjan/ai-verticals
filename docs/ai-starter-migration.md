@@ -64,7 +64,7 @@ Suggested order: `analytics`, `mcp-server`, `db`, `classifier`, `dashboard`, the
 Not touched by the script, review by hand:
 
 - Directive comments (`# noqa`, `# type: ignore`, `eslint-disable`, `@ts-expect-error`, …) are kept and listed by the dry run. Today there are 8, all `# type: ignore`: 5 in `analytics/tests/`, 3 in `mcp-server/src/jobs_mcp/server.py`. They go away in the type-checking step by fixing the types. Shebangs (22 in `scrapers/`) are allowed and stay.
-- Docstrings. Keep the ones frameworks read at runtime: MCP tool descriptions (`@server.tool` in `mcp-server/`) and the Pydantic AI `sql` tool in `analytics/`. Convert the rest into names, tests, or docs.
+- Docstrings (the script never removes them). Keep the ones frameworks read at runtime: MCP tool descriptions (`@server.tool` in `mcp-server/`), the Pydantic AI `sql` tool in `analytics/`, and FastAPI route and Pydantic model docstrings, which become OpenAPI descriptions. Convert the rest into names, tests, or docs.
 - CSS, shell, Makefile, Dockerfile, and YAML comments are out of scope.
 
 ## Step 3: Python packages (one PR per package)

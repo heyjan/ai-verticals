@@ -41,7 +41,7 @@ Instructions for AI agents working in this repository. The conventions come from
 - Do not add comments in source code (including JSDoc and inline narration).
 - Names, structure, and tests must make intent obvious. Knowledge that code cannot carry (why, external constraints, incidents) goes into `docs/` (Arc42 or an ADR), not into a comment.
 - Allowed: shebang lines and required license or legal headers.
-- Docstrings that a framework reads at runtime stay: MCP tool descriptions in `mcp-server/` and Pydantic AI tool descriptions in `analytics/`.
+- Docstrings that a framework reads at runtime stay: MCP tool descriptions in `mcp-server/`, Pydantic AI tool descriptions in `analytics/`, and FastAPI route and Pydantic model docstrings (they become OpenAPI descriptions). `strip-comments.mjs` never touches docstrings.
 - Remove existing comments with `node scripts/pre-commit/strip-comments.mjs [--report <file.md>] [--write] <path>` (dry run without `--write`). It refuses any file whose syntax tree would change.
 - For naming, readability, immutability, and code-quality review, follow `.agents/skills/coding-standards/SKILL.md`.
 - For REST contracts (resources, status codes, pagination, versioning), follow `.agents/skills/api-design/SKILL.md`.
