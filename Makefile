@@ -47,8 +47,9 @@ DB_IMG               := $(PROJECT)-db
 DATA_VOL             := -v $(CURDIR)/data:/app/data:Z
 ENV_FILE             := --env-file .env
 
-# Route of the daily LinkedIn scrape: VIA=proxy (default; LINKEDIN_PROXY_URL
-# from .env, paid traffic) or VIA=local (this machine's own IP, much slower).
+# Route of the daily LinkedIn scrape and prune: VIA=proxy (default;
+# LINKEDIN_PROXY_URL from .env, paid traffic) or VIA=local (this machine's own
+# IP, much slower).
 # Local never sees .env, so it cannot use the proxy by accident.
 VIA                  ?= proxy
 LINKEDIN_ENV          = $(if $(filter proxy,$(VIA)),$(ENV_FILE),$(if $(filter local,$(VIA)),,$(error VIA must be 'proxy' or 'local', got '$(VIA)')))
@@ -282,14 +283,15 @@ xing-prune: ## Soft-delete (active=false) Xing jobs whose listing was taken down
 	        -e PRUNE_FILE=/app/data/processed/xing-dead.json $(DATA_VOL) $(DB_IMG) \
 	        pnpm exec tsx src/prune-jobs.ts
 
-linkedin-prune: ## Soft-delete (active=false) LinkedIn jobs no longer accepting applications (apply CTA gone). Daily cron checks 1/7 (id%%7); full sweep weekly. ARGS="--shard-mod 0 --limit 50" to test all.
+linkedin-prune: ## Soft-delete (active=false) LinkedIn jobs no longer accepting applications (apply CTA gone). Daily cron checks 1/7 (id%%7); full sweep weekly. VIA=proxy (default) or VIA=local. ARGS="--shard-mod 0 --limit 50" to test all.
+	@[ "$(VIA)" != proxy ] || grep -q '^LINKEDIN_PROXY_URL=.' .env || { echo "VIA=proxy needs LINKEDIN_PROXY_URL in .env (or use VIA=local)" >&2; exit 1; }
 	@mkdir -p data/processed
 	@echo "[linkedin-prune] exporting active LinkedIn rows (id,source_id,url) from the DB..."
 	@$(DC) exec -T postgres psql -U $${POSTGRES_USER:-jobs} -d $${POSTGRES_DB:-jobs} -t -A \
 	        -c "SELECT COALESCE(json_agg(row_to_json(t)), '[]') FROM (SELECT id, source_id, url, title, company FROM jobs WHERE source LIKE 'linkedin%' AND url <> '' AND active) t" \
 	        > data/processed/linkedin-live.json
-	@echo "[linkedin-prune] GET-checking today's shard for the apply-CTA-gone state..."
-	$(DOCKER) run --rm $(DATA_VOL) $(SCRAPERS_IMG) python -m scrapers.linkedin_prune \
+	@echo "[linkedin-prune] GET-checking today's shard for the apply-CTA-gone state (via $(VIA))..."
+	$(DOCKER) run --rm $(LINKEDIN_ENV) $(DATA_VOL) $(SCRAPERS_IMG) python -m scrapers.linkedin_prune \
 	        --input data/processed/linkedin-live.json \
 	        --output data/processed/linkedin-dead.json \
 	        --shard-mod 7 $(ARGS)
