@@ -2,10 +2,22 @@
 __pycache__/
 *.py[cod]
 .venv/
-scrapers/.venv/
+.ruff_cache/
+.pytest_cache/
+*.egg-info/
+.coverage
+htmlcov/
 
 # Node / Nuxt
 node_modules/
+.pnpm-store/
+coverage/
+*.tsbuildinfo
+# pnpm is the only package manager: never commit other lockfiles.
+package-lock.json
+yarn.lock
+bun.lock
+bun.lockb
 .nuxt/
 .output/
 .data/
@@ -49,7 +61,22 @@ dashboard/e2e/screenshots/
 
 # Secrets
 .env
-.env.local
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+.npmrc.local
+credentials.json
+service-account*.json
+secrets.*
+
+# AI agent local state
+.claude/settings.local.json
+CLAUDE.local.md
 
 # OS
 .DS_Store
@@ -59,14 +86,18 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Local notes / scratch — not part of the repo's public docs.
-docs/
+# Private local notes / scratch — never committed. Shared docs live in docs/.
+/docs_private/
 
-# Markdown files are local notes by default; only README.md and AGENTS.md are tracked.
+# Markdown files are local notes by default. Tracked: READMEs, agent instructions,
+# docs-as-code under docs/, and the agent skills under .agents/.
 *.md
 !README.md
 !**/README.md
 !AGENTS.md
+!CLAUDE.md
+!/docs/**/*.md
+!/.agents/**/*.md
 
 # Design comps / agent scratch — input material, not part of the app.
 .codex/

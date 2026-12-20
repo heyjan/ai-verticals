@@ -7,10 +7,15 @@
     "seed": "pnpm --filter @ai-job-classifier/db seed",
     "import": "pnpm --filter @ai-job-classifier/db import",
     "migrate": "pnpm --filter @ai-job-classifier/db migrate",
-    "dev": "pnpm --filter ai-job-dashboard dev",
-    "prepare": "husky"
+    "dev": "pnpm --filter ai-job-dashboard dev"
   },
   "devDependencies": {
-    "husky": "9.1.7"
+    "@vue/compiler-dom": "^3.5.47",
+    "@vue/compiler-sfc": "^3.5.47",
+    "knip": "^6.55.0",
+    "oxc-parser": "^0.162.0",
+    "oxlint": "^1.97.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "typescript": "^5.9.3"
   }
 }

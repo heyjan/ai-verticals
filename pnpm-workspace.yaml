@@ -21,9 +21,6 @@ overrides:
   # pins esbuild 0.18 (GHSA dev-server CORS); align it with drizzle-kit's own esbuild.
   '@esbuild-kit/core-utils>esbuild': 0.28.2
 
-# Deliberately taken before pnpm's 1-day minimumReleaseAge (released 2026-10-22).
-# Exact versions only — drop these entries once they're older than a day.
-minimumReleaseAgeExclude:
-  - '@tresjs/cientos@5.10.0'
-  - '@tresjs/core@5.10.0'
-  - '@tresjs/nuxt@5.8.0'
+# Supply-chain gate: only resolve versions published at least 3 days ago (in minutes).
+# pnpm reads this from here, not from .npmrc. Keep renovate.json's minimumReleaseAge in step.
+minimumReleaseAge: 4320

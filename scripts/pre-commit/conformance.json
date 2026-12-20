@@ -1,0 +1,16 @@
+{
+    "nodePackages": ["scripts/pre-commit", "db", "classifier", "dashboard"],
+    "pythonPackages": ["scrapers", "analytics", "mcp-server"],
+    "enforced": {
+        "pnpm-audit-prod": false,
+        "no-comments": ["scripts/pre-commit"],
+        "line-cap": ["scripts/pre-commit", "db", "classifier", "scrapers", "analytics", "mcp-server"],
+        "oxlint": ["scripts/pre-commit"],
+        "typecheck": ["scripts/pre-commit"],
+        "knip": ["scripts/pre-commit"],
+        "ruff": [],
+        "ruff-format": [],
+        "ty": [],
+        "vulture": []
+    }
+}
