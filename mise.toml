@@ -1,0 +1,6 @@
+[settings]
+idiomatic_version_file_enable_tools = ["node"]
+
+[tools]
+pnpm = "12"
+uv = "0.13"

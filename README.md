@@ -81,6 +81,28 @@ make enrich                  Fetch German-language company descriptions for the 
 make daily                   Full daily cycle (scrape → merge → clean → import → classify)
 ```
 
+## Conventions and tooling
+
+The repo follows [ai-starter](https://github.com/heyjan/ai-starter): pnpm + oxlint + knip for TypeScript, uv + ruff + ty + vulture for Python, a 900-line cap, no source comments, and Docs-as-Code under `docs/`. The rules are in [AGENTS.md](AGENTS.md). Existing code is being migrated per [docs/ai-starter-migration.md](docs/ai-starter-migration.md).
+
+Once per clone:
+
+```bash
+mise trust && mise install            # node (.node-version), pnpm and uv (mise.toml)
+pnpm install
+git config core.hooksPath git-hooks   # pre-commit checks; replaces Husky
+```
+
+CI (`.github/workflows/ci.yml`) runs the same hook on every PR.
+
+Claude Code and other agents:
+
+- `CLAUDE.md` and `docs/CLAUDE.md` only import the matching `AGENTS.md`. Edit `AGENTS.md`; never copy rules into `CLAUDE.md`.
+- `.claude/settings.json` turns the hard rules into permission denies: no reading or editing `.env` files, no `--no-verify`, no force push, no npm/yarn/bun/pip/poetry/pipenv/pdm.
+- Personal overrides go in `.claude/settings.local.json` or `CLAUDE.local.md` (both git-ignored).
+- Skills live in `.agents/skills/`. `.claude/skills` and `.skills` are symlinks to it. Edit only `.agents/skills/`.
+- Private notes go in `docs_private/` (git-ignored). `docs/` is committed.
+
 ## Project layout
 
 See [AGENTS.md](AGENTS.md) for the directory map. The short version:
