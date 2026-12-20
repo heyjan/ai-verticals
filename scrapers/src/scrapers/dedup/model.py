@@ -26,11 +26,17 @@ from .features import DEFAULT_DESC_WORDS, FeatureExtractor, candidate
 
 class DedupModel:
     def __init__(self, extractor: FeatureExtractor, clf, threshold: float,
-                 desc_words: int = DEFAULT_DESC_WORDS):
+                 desc_words: int = DEFAULT_DESC_WORDS, feature_names: list[str] | None = None):
         self.extractor = extractor
         self.clf = clf
         self.threshold = threshold
         self.desc_words = desc_words
+        # Pinned so a model can never be served against a feature extractor it
+        # was not trained on. The 2026-08 feature additions (seniority, city,
+        # company) silently change the vector width; without this check an old
+        # artifact would meet a new extractor and score nonsense.
+        from .features import FEATURE_NAMES
+        self.feature_names = list(feature_names or FEATURE_NAMES)
 
     # --- inference -------------------------------------------------------
     def proba(self, a: dict, b: dict) -> float:
@@ -51,7 +57,21 @@ class DedupModel:
     @staticmethod
     def load(path: str) -> "DedupModel":
         import joblib
-        return joblib.load(path)
+        from .features import FEATURE_NAMES
+        model = joblib.load(path)
+        trained_on = getattr(model, "feature_names", None)
+        if trained_on is not None and list(trained_on) != list(FEATURE_NAMES):
+            raise ValueError(
+                f"model at {path} was trained on {len(trained_on)} features "
+                f"{trained_on} but this code extracts {len(FEATURE_NAMES)} "
+                f"{FEATURE_NAMES} — retrain with `make dedup-retrain`"
+            )
+        if trained_on is None:
+            raise ValueError(
+                f"model at {path} predates feature pinning (11-feature era); "
+                "retrain with `make dedup-retrain` before use"
+            )
+        return model
 
     # --- training --------------------------------------------------------
     @classmethod
@@ -100,7 +120,7 @@ class DedupModel:
         )
 
         clf = make_clf().fit(X, y)  # final calibrated fit on all labeled data
-        return cls(ext, clf, threshold, desc_words), metrics
+        return cls(ext, clf, threshold, desc_words, list(FEATURE_NAMES)), metrics
 
 
 def _pick_threshold(y: np.ndarray, scores: np.ndarray, target: float) -> tuple[float, dict]:

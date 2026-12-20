@@ -18,12 +18,23 @@ import numpy as np
 from rapidfuzz import fuzz
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from .text import clean_title, normalize, truncate_words
+from .text import (
+    clean_title,
+    company_prefix_match,
+    normalize,
+    normalize_company,
+    seniority_rank,
+    truncate_words,
+)
 
 # Title TF-IDF candidate must clear this token_set to even be scored — a
 # cheap gate that drops ~95% of within-company pairs before the model runs.
 CANDIDATE_TOKEN_SET = 90
 DEFAULT_DESC_WORDS = 100
+
+# City is absent on remote / nationwide rows; a distinct sentinel lets the
+# tree split on "unknown" rather than confusing it with "different city".
+CITY_UNKNOWN = -1.0
 
 FEATURE_NAMES = [
     "token_sort", "token_set", "wratio",
@@ -31,6 +42,10 @@ FEATURE_NAMES = [
     "title_word_cos", "title_char_cos",
     "tok_diff", "tok_ratio",
     "desc_cos", "desc_both",
+    # Added 2026-08-05 after the trained model was measured collapsing
+    # seniority levels and could not express the cross-entity company
+    # pattern (LinkedIn parent brand vs Xing legal entity).
+    "sen_gap", "city_sim", "company_sort", "company_prefix",
 ]
 
 
@@ -78,6 +93,19 @@ class FeatureExtractor:
         da = truncate_words(a.get("description", ""), self.desc_words)
         db = truncate_words(b.get("description", ""), self.desc_words)
         desc_both = 1.0 if (da and db) else 0.0
+
+        # City is a guard, not a key: the same posting appears as
+        # "Ehingen (Donau)" on LinkedIn and "Ehingen an der Donau" on Xing,
+        # so it is compared fuzzily rather than for equality.
+        cy_a, cy_b = normalize(a.get("city", "")), normalize(b.get("city", ""))
+        city_sim = float(fuzz.ratio(cy_a, cy_b)) if (cy_a and cy_b) else CITY_UNKNOWN
+
+        co_a, co_b = a.get("company", ""), b.get("company", "")
+        company_sort = (
+            float(fuzz.token_sort_ratio(normalize_company(co_a), normalize_company(co_b)))
+            if (co_a and co_b) else 0.0
+        )
+
         return [
             float(fuzz.token_sort_ratio(na, nb)),
             float(fuzz.token_set_ratio(na, nb)),
@@ -90,4 +118,8 @@ class FeatureExtractor:
             min(len(wa), len(wb)) / max(len(wa), len(wb)),
             _cos(self.desc, da, db) * 100,
             desc_both,
+            float(abs(seniority_rank(ta) - seniority_rank(tb))),
+            city_sim,
+            company_sort,
+            1.0 if company_prefix_match(co_a, co_b) else 0.0,
         ]

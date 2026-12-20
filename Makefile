@@ -58,6 +58,8 @@ LINKEDIN_ENV          = $(if $(filter proxy,$(VIA)),$(ENV_FILE),$(if $(filter lo
         scrape-linkedin scrape-linkedin-cities scrape-glassdoor scrape-glassdoor-cities \
         scrape-xing-cities linkedin-7days linkedin-24hours linkedin-daily xing-daily \
         group-companies classify-company-kinds merge dedup-train dedup-dbtest clean import xing-prune linkedin-prune discover categorize classify enrich daily \
+        dedup-export dedup-candidates dedup-judge dedup-retrain dedup-eval \
+        dedup-backfill dedup-backfill-apply \
         daily-attach daily-status daily-kill \
         psql
 
@@ -179,6 +181,63 @@ clean: ## Filter merged dataset by AI relevance. ARGS="--input ... [--apply]"
 
 # Newest final LinkedIn city backfill (excludes the *_partial_ / *_log_ files).
 NEW                  ?= $(shell ls -t data/raw/linkedin_cities_2*.json 2>/dev/null | head -1)
+
+# ----- dedup relabelling loop ------------------------------------------
+#
+# The 2026-06 model was fit on 520 pairs / 23 positives resampled from marginal
+# fuzzy bands; measured on live data it lifted merges 63.6% but collapsed
+# seniority levels, and its 85.7% CV precision did not transfer. This loop
+# rebuilds the labels from the *production* pair distribution:
+#
+#   dedup-candidates → dedup-judge → dedup-retrain → dedup-eval
+#
+# Each step writes to data/processed and is safe to re-run; dedup-judge
+# resumes from whatever verdicts are already on disk.
+
+DEDUP_JOBS           := data/processed/db_jobs.json
+DEDUP_CANDS          := data/processed/dedup_candidates.json
+DEDUP_JUDGED         := data/processed/dedup_judged.json
+
+dedup-export: ## Export all DB jobs (id,title,company,city,description) for the dedup loop
+	@mkdir -p data/processed
+	@$(DC) exec -T postgres psql -U $${POSTGRES_USER:-jobs} -d $${POSTGRES_DB:-jobs} -t -A \
+	        -c "SELECT COALESCE(json_agg(row_to_json(t)),'[]') FROM (SELECT id, source, title, company, city, description FROM jobs) t" \
+	        > $(DEDUP_JOBS)
+	@echo "[dedup] exported -> $(DEDUP_JOBS)"
+
+dedup-candidates: dedup-export ## Build labelling candidates (intra-company + the cross-company blind spot)
+	$(DOCKER) run --rm $(DATA_VOL) $(SCRAPERS_IMG) python -m scrapers.dedup.candidates \
+	        --jobs $(DEDUP_JOBS) --out $(DEDUP_CANDS) $(ARGS)
+
+dedup-judge: ## Label candidates with DeepSeek V4-Flash. Resumable. ARGS="--limit 200" to sample first.
+	$(DOCKER) run --rm $(ENV_FILE) $(DATA_VOL) $(SCRAPERS_IMG) python -m scrapers.dedup.llm_label \
+	        --candidates $(DEDUP_CANDS) --out $(DEDUP_JUDGED) $(ARGS)
+
+dedup-retrain: ## Retrain the model on the LLM-judged pairs (held-out scored). Uses the live corpus.
+	$(DOCKER) run --rm $(DATA_VOL) $(SCRAPERS_IMG) python -m scrapers.dedup.train \
+	        --corpus $(DEDUP_JOBS) \
+	        --candidates $(DEDUP_CANDS) --judged $(DEDUP_JUDGED) \
+	        --out data/models/dedup_model.joblib $(ARGS)
+
+dedup-eval: ## Head-to-head fuzzy vs fuzzy+model on the real pair distribution (+ scored vs verdicts)
+	$(DOCKER) run --rm $(DATA_VOL) $(SCRAPERS_IMG) python -m scrapers.dedup_eval \
+	        --jobs $(DEDUP_JOBS) --candidates $(DEDUP_CANDS) --judged $(DEDUP_JUDGED) $(ARGS)
+
+DEDUP_ACTIVE         := data/processed/active_jobs.json
+DEDUP_PLAN           := data/processed/dedup_backfill_plan.json
+
+dedup-backfill: ## Plan a merge of duplicates ALREADY in the DB (resolve_db only folds incoming rows). No writes.
+	@mkdir -p data/processed
+	@$(DC) exec -T postgres psql -U $${POSTGRES_USER:-jobs} -d $${POSTGRES_DB:-jobs} -t -A \
+	        -c "SELECT COALESCE(json_agg(row_to_json(t)),'[]') FROM (SELECT id, source, title, company, city, location, description, salary, job_level, posted_ago, posted_date AS date_posted, contract_type, sector, url FROM jobs WHERE active) t" \
+	        > $(DEDUP_ACTIVE)
+	$(DOCKER) run --rm $(DATA_VOL) $(SCRAPERS_IMG) python -m scrapers.dedup_backfill \
+	        --jobs $(DEDUP_ACTIVE) --out $(DEDUP_PLAN) $(ARGS)
+
+dedup-backfill-apply: ## Apply the plan from dedup-backfill (folds duplicates, deactivates the absorbed rows).
+	$(DOCKER) run --rm --network $(PG_NETWORK) $(ENV_FILE) \
+	        -e MERGE_PLAN_FILE=/app/$(DEDUP_PLAN) -e MERGE_APPLY=1 $(DATA_VOL) $(DB_IMG) \
+	        pnpm exec tsx src/merge-duplicates.ts
 
 dedup-dbtest: ## Dry-run ML-dedup of the newest unmerged backfill (NEW=) against existing salaried DB jobs. No writes.
 	@test -n "$(NEW)" || { echo "No backfill found; pass NEW=data/raw/...json"; exit 1; }

@@ -12,7 +12,7 @@ import re
 
 from rapidfuzz import fuzz
 
-from .text import clean_title, normalize, normalize_company
+from .text import clean_title, different_countries, normalize, normalize_company
 
 # Distinguishing-token guard ------------------------------------------------
 # token_sort is character-level, so titles that differ only by a role-defining
@@ -25,6 +25,15 @@ MARGINAL_BAND = 90
 JACCARD_MIN = 0.45
 # Glue words with no role signal — dropped before the Jaccard so they don't
 # inflate the overlap of two otherwise-different titles.
+# Country words that, when they are what distinguishes two company names, mean
+# the names denote different national entities rather than brand variants.
+_COUNTRY_TOKENS = {
+    "germany", "deutschland", "austria", "osterreich", "switzerland", "schweiz",
+    "suisse", "france", "italia", "italy", "spain", "espana", "belgium", "belgien",
+    "netherlands", "nederland", "poland", "polska", "czech", "chile", "canada",
+    "india", "china", "japan", "brasil", "brazil", "mexico", "uk", "usa", "us",
+    "dach", "emea", "apac", "nordics", "iberia", "benelux",
+}
 _STOPWORDS = {
     "and", "or", "for", "the", "of", "fur", "und", "der", "die", "das", "in",
     "im", "mit", "zur", "zum", "bei", "at", "de", "en", "m", "w", "d", "x", "f",
@@ -55,6 +64,19 @@ def is_duplicate(
     norm_city_a = normalize(a.get("city", ""))
     norm_city_b = normalize(b.get("city", ""))
 
+    # DACH is three markets. A Vienna or Zurich posting is its own listing even
+    # when employer and title match exactly, so this precedes every other test.
+    if different_countries(a, b):
+        return False
+
+    # The city guard runs BEFORE the exact-match shortcut below. It used to sit
+    # after it, so two identical titles at one employer in different cities were
+    # merged without the city ever being consulted — latent while blocking was
+    # on the exact company string, but canonicalization routes far more pairs
+    # onto that shortcut and would have made it fire constantly.
+    if norm_city_a and norm_city_b and fuzz.ratio(norm_city_a, norm_city_b) < 60:
+        return False
+
     if norm_title_a == norm_title_b and norm_comp_a == norm_comp_b:
         return True
 
@@ -62,10 +84,6 @@ def is_duplicate(
     company_score = fuzz.token_sort_ratio(norm_comp_a, norm_comp_b)
     if title_score < title_threshold or company_score < company_threshold:
         return False
-
-    if norm_city_a and norm_city_b:
-        if fuzz.ratio(norm_city_a, norm_city_b) < 60:
-            return False
 
     # Marginal fuzzy score → demand real word overlap, not just char similarity.
     if title_score < MARGINAL_BAND and _titles_distinct(a["title"], b["title"]):
@@ -121,6 +139,7 @@ def _salary_rank(job: dict) -> int:
     info = job.get("salary_info") or {}
     return _SALARY_KIND_RANK.get(info.get("kind", ""), 1)
 
+
 def canonicalize_company_names(jobs: list[dict]) -> tuple[list[dict], dict[str, str]]:
     """Collapse prefix-variant company names to a single brand form.
 
@@ -148,8 +167,15 @@ def canonicalize_company_names(jobs: list[dict]) -> tuple[list[dict], dict[str, 
             for b, nb in norms:
                 if a == b or len(na) >= len(nb):
                     continue
-                if nb[: len(na)] == na:
-                    rename[b] = rename.get(a, a)
+                if nb[: len(na)] != na:
+                    continue
+                # "SII Group Chile" is a prefix-extension of "SII Group
+                # Germany" once the legal-form and country suffixes are
+                # stripped — collapsing them merges separate national
+                # entities. Any country word in the differing tail blocks it.
+                if _COUNTRY_TOKENS & set(nb[len(na):]):
+                    continue
+                rename[b] = rename.get(a, a)
 
     if not rename:
         return jobs, {}
