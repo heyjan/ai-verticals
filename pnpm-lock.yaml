@@ -260,8 +260,8 @@ importers:
         specifier: ^5.2.10
         version: 5.2.10
       '@lucide/vue':
-        specifier: 1.23.0
-        version: 1.23.0(vue@3.5.44(typescript@5.9.3))
+        specifier: 1.96.0
+        version: 1.96.0(vue@3.5.44(typescript@5.9.3))
       '@nuxtjs/google-fonts':
         specifier: ^3.2.0
         version: 3.2.0(magicast@0.5.5)
@@ -1227,8 +1227,8 @@ packages:
   '@levischuck/tiny-cbor@0.2.11':
     resolution: {integrity: sha512-llBRm4dT4Z89aRsm6u2oEZ8tfwL/2l6BwpZ7JcyieouniDECM5AqNgr/y08zalEIvW3RSK4upYyybDcmjXqAow==}
 
-  '@lucide/vue@1.23.0':
-    resolution: {integrity: sha512-9SIYeY5K+R1iv8F8JUKMGSL7Pck/86BJ8djtZz/lnYsoHtKFUj1H2z6+PvKnC/8blZ8tqTDeDXAoTKobuX80hg==}
+  '@lucide/vue@1.96.0':
+    resolution: {integrity: sha512-d7vCKQX8XcYbZHMWEn26w2hkc4uWuqKypY7ig8lt7TSixmMhM0itGukE7M7MM00Jq6ImmwsZozTzpAPRy7vjYg==}
     peerDependencies:
       vue: '>=3.0.1'
 
@@ -6761,7 +6761,7 @@ snapshots:
 
   '@levischuck/tiny-cbor@0.2.11': {}
 
-  '@lucide/vue@1.23.0(vue@3.5.44(typescript@5.9.3))':
+  '@lucide/vue@1.96.0(vue@3.5.44(typescript@5.9.3))':
     dependencies:
       vue: 3.5.44(typescript@5.9.3)
 
