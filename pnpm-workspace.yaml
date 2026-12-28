@@ -13,7 +13,7 @@ allowBuilds:
 
 # Pin transitive deps pulled in by nuxt / @nuxt/ui to patched versions.
 overrides:
-  '@nuxt/devtools': 3.4.4
+  '@nuxt/devtools': 3.4.5
   '@nuxt/devtools-kit': 3.4.4
   '@nuxt/icon': 2.6.5
   '@nuxt/ui': 4.13.3
