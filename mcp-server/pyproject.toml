@@ -5,7 +5,7 @@ description = "Authenticated read-only MCP server over the ai-verticals job data
 requires-python = ">=3.14"
 dependencies = [
     "asyncpg==0.32.0",
-    "mcp==2.4.0",
+    "mcp==2.4.1",
     "pyahocorasick==2.3.1",
     "uvicorn[standard]==0.58.0",
 ]
