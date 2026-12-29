@@ -182,7 +182,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@nuxt/devtools': 3.4.4
+  '@nuxt/devtools': 3.4.5
   '@nuxt/devtools-kit': 3.4.4
   '@nuxt/icon': 2.6.5
   '@nuxt/ui': 4.13.3
@@ -1367,7 +1367,7 @@ packages:
   '@nuxt/devtools-onboard@4.3.0':
     resolution: {integrity: sha512-xKXiavrlvrVMRwl9ZQRLsMwOijO9F/h5s1pn66/Mgq7tDHSXGVS4TcmBg9Q9vy2iEr2b+5rTI+LwSyDb9nek5Q==}
     peerDependencies:
-      '@nuxt/devtools': 3.4.4
+      '@nuxt/devtools': 3.4.5
       '@nuxt/kit': ^4.0.0-0 || ^5.0.0-0
     peerDependenciesMeta:
       '@nuxt/devtools':
