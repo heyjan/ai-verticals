@@ -252,13 +252,13 @@ importers:
         version: 4.0.211(vue@3.5.48(typescript@5.9.3))(zod@4.6.7)
       '@fontsource/lato':
         specifier: ^5.2.7
-        version: 5.2.7
+        version: 5.3.1
       '@fontsource/montserrat':
         specifier: ^5.2.8
-        version: 5.2.8
+        version: 5.3.1
       '@fontsource/noto-sans':
         specifier: ^5.2.10
-        version: 5.2.10
+        version: 5.3.1
       '@lucide/vue':
         specifier: 1.96.0
         version: 1.96.0(vue@3.5.48(typescript@5.9.3))
@@ -1179,14 +1179,14 @@ packages:
     peerDependencies:
       vue: '>=3.3.0'
 
-  '@fontsource/lato@5.2.7':
-    resolution: {integrity: sha512-k5mum1ADbDW5cTw1Ett1eQVWeoZ6gq0ct6SFBibEhB4LRxhniChJZTBgd6ph5yBxLkN1fcnsnmicBNA4S/3nbw==}
+  '@fontsource/lato@5.3.1':
+    resolution: {integrity: sha512-3fCexcl0jgsXaKforqhq4OW8R+Fumi0hJMwQGFfbr6yOBWpKhv8HF5DeLnNMB2LKGbTnh8Mv2jvXIXSsEeZHGg==}
 
-  '@fontsource/montserrat@5.2.8':
-    resolution: {integrity: sha512-xTjLxSbSfCycDB0pwmNsfNvdfWPaDaRQ2LC6yt/ZI7SdvXG52zHnzNYC/09mzuAuWNJyShkteutfCoDgym56hQ==}
+  '@fontsource/montserrat@5.3.1':
+    resolution: {integrity: sha512-VdIu3cnNYsyqT7MNt6IV9vLdSjFnoI+ZoZwSoY6Rs28fWKsd9kZ76JcwE2i9ONC98Tkadvrhjy838WMnGa+NwQ==}
 
-  '@fontsource/noto-sans@5.2.10':
-    resolution: {integrity: sha512-J58RVfS/C0Z2VBF+PoU260Tx8cdRGYuS+e3yQe4hYaIYDl0sEVn5CzlLo5zVRvQD0HaIUTV8AZMfqR7rtdEpqQ==}
+  '@fontsource/noto-sans@5.3.1':
+    resolution: {integrity: sha512-jCGTbYXOPiAZJXQdxQU9DXhjBxLyfd4htSC8rcy0S7KQg0jsHQ7XfCasA4Uoth4ehDe4r+dhSpFb+Jy7ZRoohA==}
 
   '@hexagon/base64@1.1.28':
     resolution: {integrity: sha512-lhqDEAvWixy3bZ+UOYbPwUbBkwBq5C1LAJ/xPC8Oi+lL54oyakv/npbA0aU2hgCsx/1NUd4IBvV03+aUBWxerw==}
@@ -6742,11 +6742,11 @@ snapshots:
       '@floating-ui/utils': 0.2.12
       vue: 3.5.48(typescript@5.9.3)
 
-  '@fontsource/lato@5.2.7': {}
+  '@fontsource/lato@5.3.1': {}
 
-  '@fontsource/montserrat@5.2.8': {}
+  '@fontsource/montserrat@5.3.1': {}
 
-  '@fontsource/noto-sans@5.2.10': {}
+  '@fontsource/noto-sans@5.3.1': {}
 
   '@hexagon/base64@1.1.28': {}
 
