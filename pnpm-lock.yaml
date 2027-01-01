@@ -335,8 +335,8 @@ importers:
         specifier: ^3.10.1
         version: 3.10.2
       marked:
-        specifier: 18.4.4
-        version: 18.4.4
+        specifier: 18.4.5
+        version: 18.4.5
       nodemailer:
         specifier: ^10.1.7
         version: 10.6.11
@@ -4590,8 +4590,8 @@ packages:
     engines: {node: '>= 20'}
     hasBin: true
 
-  marked@18.4.4:
-    resolution: {integrity: sha512-ckL5Z3LCJOwBqkBvc8CyXeLTQEuudO3UPs7aqAt//ffRQX8vsX/T5aIHmyl4ppMXUwQbZCRzGCQVtlYRgPbGkA==}
+  marked@18.4.5:
+    resolution: {integrity: sha512-iabnNqolmUQPpe52I8bWvcPRrqf7Ytl5pxF1Yq3X0A1/+qiCQG0Oj4Pj63WwLuryY0E/Uc6hr852m0VfmKfjlA==}
     engines: {node: '>= 20'}
     hasBin: true
 
@@ -10240,7 +10240,7 @@ snapshots:
 
   marked@17.0.6: {}
 
-  marked@18.4.4: {}
+  marked@18.4.5: {}
 
   mdn-data@2.27.1: {}
 
