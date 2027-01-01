@@ -324,7 +324,7 @@ importers:
         version: 4.0.3
       docx:
         specifier: ^9.7.1
-        version: 9.21.0
+        version: 9.22.0
       dompurify:
         specifier: 3.5.2
         version: 3.5.2
@@ -3754,8 +3754,8 @@ packages:
   docx-preview@0.4.1:
     resolution: {integrity: sha512-Dv4g+LeE0swHpPvNC0lAT0YsR5Zq5pAxw7d3vHQ8EChBLgIrqqe9VPL5nVt2HBJap8bEZbXUI0TJob7kBeNU9w==}
 
-  docx@9.21.0:
-    resolution: {integrity: sha512-JtueRJHtKQ8PIORSqrcpHvel8slhdkl3SNS2oG9yv7aD2wEVH26HjgmnA3ktDe5EguJwxjSr1YbFNJq9wDDfXQ==}
+  docx@9.22.0:
+    resolution: {integrity: sha512-6fgTICUp0GnWOb4zHiV7npfmaNPpDgUwePHuWI7PbqFMfwYxCGchzqSU5QwuZnIsw32pXMf+bTsMEkLfqy/1qQ==}
     engines: {node: '>=16'}
 
   dompurify@3.5.2:
@@ -9447,7 +9447,7 @@ snapshots:
     dependencies:
       jszip: 3.10.2
 
-  docx@9.21.0:
+  docx@9.22.0:
     dependencies:
       '@types/node': 26.6.12
       fflate: 0.8.3
