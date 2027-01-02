@@ -42,7 +42,7 @@
     "dompurify": "3.5.2",
     "drizzle-orm": "^0.45.2",
     "jszip": "^3.10.1",
-    "marked": "18.4.4",
+    "marked": "18.4.5",
     "nodemailer": "^10.1.7",
     "nuxt": "^4.7.1",
     "nuxt-auth-utils": "^0.6.0",
